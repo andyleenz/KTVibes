@@ -105,6 +105,10 @@ open_terminal() {
     done
 }
 
+port_in_use() {  # anything listening on localhost, IPv4 or IPv6 (a browser may try ::1 first)
+    (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null || (exec 3<>"/dev/tcp/::1/$1") 2>/dev/null
+}
+
 stop() {  # TERM lets uvicorn shut down cleanly; KILL if it hangs
     [[ -n $server ]] && kill -TERM "$server" 2>/dev/null || return 0
     for _ in {1..50}; do kill -0 "$server" 2>/dev/null || return 0; sleep 0.2; done
@@ -124,12 +128,33 @@ main() {
     [[ $(uname -m) == x86_64 ]] ||
         fail "This KTVibes app is for 64-bit Intel and AMD PCs (x86_64), not $(uname -m). See https://github.com/andyleenz/KTVibes to install from source."
 
-    # A second launch just opens the running one.
-    if [[ $(curl -sf --noproxy '*' --max-time 3 "$URL/api/state" 2>/dev/null || true) == *'"revision"'* ]]; then
+    # A second launch just opens the running one. The server records its port in the cache; check that
+    # one first, as it may sit past a port freed since. A slow answer there still counts as KTVibes.
+    # Otherwise another program on the port moves KTVibes to the next free one, the same way the server
+    # itself does, unless KTVIBES_PORT or KTVIBES_REMOTE_URL fixes it.
+    local port tries last answer
+    running() {
         tell "KTVibes is already running at $URL"
         [[ ${KTVIBES_OPEN_BROWSER:-1} == 0 ]] || xdg-open "$URL" >/dev/null 2>&1 || true
         exit 0
+    }
+    ktvibes_answer() {  # prints yes, no, or slow
+        local body code=0
+        body=$(curl -sS --noproxy '*' --max-time 3 "$URL/api/state" 2>/dev/null) || code=$?
+        if ((code == 28)); then echo slow; elif [[ $body == *'"upcoming"'* ]]; then echo yes; else echo no; fi
+    }
+    last=$(cat "${KTVIBES_CACHE:-$DATA/cache}/server-port" 2>/dev/null || true)
+    if [[ $last =~ ^[0-9]+$ ]] && port_in_use "$last"; then
+        URL="http://127.0.0.1:$last"
+        [[ $(ktvibes_answer) == no ]] || running
     fi
+    if [[ -n ${KTVIBES_PORT:-}${KTVIBES_REMOTE_URL:-} ]]; then tries=("$PORT"); else tries=($(seq "$PORT" $((PORT + 19)))); fi
+    for port in "${tries[@]}"; do
+        URL="http://127.0.0.1:$port"
+        port_in_use "$port" || break
+        [[ $(ktvibes_answer) != yes ]] || running
+    done  # none free: the server says so
+    if [[ $port != "$PORT" ]]; then log "Port $PORT is in use by another program; using $port."; PORT=$port; fi
     [[ -t 1 || -n ${KTVIBES_IN_TERMINAL:-} || -z ${DISPLAY:-}${WAYLAND_DISPLAY:-} ]] || open_terminal
 
     mkdir -p "$TOOLS"
@@ -155,7 +180,22 @@ main() {
     unset VIRTUAL_ENV
     if [[ -x $DATA/venv/bin/ktvibes ]]; then log "Checking KTVibes packages…"
     else log "Installing KTVibes packages. PyTorch alone is several GB, so the first start takes a while…"; fi
-    uv sync --project "$DATA/project" --locked --no-dev
+    # PyTorch with CUDA is several GB; only an NVIDIA GPU uses it. KTVIBES_TORCH=cpu or cu128 overrides.
+    # An override is saved, so it need not be repeated on every start; KTVIBES_TORCH=auto drops it.
+    local groups=(--no-dev) torch=${KTVIBES_TORCH:-}
+    torch=${torch,,}
+    case $torch in
+        cpu | cu128) printf '%s\n' "$torch" >"$DATA/pytorch-build" ;;
+        auto) rm -f "$DATA/pytorch-build"; torch='' ;;
+        '') [[ ! -f $DATA/pytorch-build ]] || torch=$(<"$DATA/pytorch-build") ;;
+        *) fail "KTVIBES_TORCH must be cpu, cu128 or auto, not $torch." ;;
+    esac
+    if [[ -z $torch ]]; then
+        if command -v nvidia-smi >/dev/null || [[ -e /proc/driver/nvidia/version ]]; then torch=cu128; else torch=cpu; fi
+    fi
+    [[ $torch != cpu ]] || groups+=(--no-group cu128 --group cpu)
+    log "PyTorch build: $torch"
+    uv sync --project "$DATA/project" --locked "${groups[@]}"
 
     log "Starting the KTVibes server…"
     cd "$DATA"

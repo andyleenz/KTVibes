@@ -4,6 +4,12 @@ Notable changes to KTVibes. To get the latest version, see [Updating](README.md#
 
 ## [Unreleased]
 
+### Changed
+- Computers without an NVIDIA GPU get the CPU build of PyTorch, without the CUDA libraries: an install several GB smaller. The install scripts, the Windows installer and the Linux AppImage check for an NVIDIA GPU; set `KTVIBES_TORCH` to `cpu` or `cu128` to choose yourself. To shrink an existing install, run the install command again. *(Reported by ByteBeat666.)*
+
+### Fixed
+- When another program already uses port 8765, KTVibes starts on the next free port and prints the TV address, instead of stopping. It also checks IPv6, where a browser opening `localhost` could reach the other program and show a 404. Setting `KTVIBES_PORT` still picks one port exactly, and so does `KTVIBES_REMOTE_URL`, so the QR code stays right. A second start still finds KTVibes already running on any of these ports and opens it. *(Reported by ByteBeat666.)*
+
 ## [0.9.1] - 2026-11-22
 
 ### Fixed

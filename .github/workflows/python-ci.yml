@@ -16,9 +16,9 @@ permissions:
 
 jobs:
   test:
-    # macOS on arm64 on purpose: pyproject.toml pulls PyTorch from the CUDA index on every
-    # platform except darwin, so the lock file resolves the small CPU wheels there. A Linux or
-    # Windows runner would download several GB of CUDA libraries for tests that never use a GPU.
+    # macOS on arm64 on purpose: pyproject.toml pulls PyTorch from the CUDA index by default on every
+    # platform except darwin, so the lock file resolves the small wheels there. A Linux or Windows
+    # runner would need `--no-group cu128 --group cpu` to skip several GB of CUDA libraries.
     runs-on: macos-15
     timeout-minutes: 30
     steps:
