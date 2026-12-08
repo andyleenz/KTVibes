@@ -132,7 +132,7 @@ main() {
     # one first, as it may sit past a port freed since. A slow answer there still counts as KTVibes.
     # Otherwise another program on the port moves KTVibes to the next free one, the same way the server
     # itself does, unless KTVIBES_PORT or KTVIBES_REMOTE_URL fixes it.
-    local port tries last answer
+    local port tries last
     running() {
         tell "KTVibes is already running at $URL"
         [[ ${KTVIBES_OPEN_BROWSER:-1} == 0 ]] || xdg-open "$URL" >/dev/null 2>&1 || true
@@ -148,7 +148,7 @@ main() {
         URL="http://127.0.0.1:$last"
         [[ $(ktvibes_answer) == no ]] || running
     fi
-    if [[ -n ${KTVIBES_PORT:-}${KTVIBES_REMOTE_URL:-} ]]; then tries=("$PORT"); else tries=($(seq "$PORT" $((PORT + 19)))); fi
+    if [[ -n ${KTVIBES_PORT:-}${KTVIBES_REMOTE_URL:-} ]]; then tries=("$PORT"); else mapfile -t tries < <(seq "$PORT" $((PORT + 19))); fi
     for port in "${tries[@]}"; do
         URL="http://127.0.0.1:$port"
         port_in_use "$port" || break
