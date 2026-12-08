@@ -21,13 +21,21 @@ if ! command -v uv >/dev/null; then
   export PATH="${UV_INSTALL_DIR:-${XDG_BIN_HOME:-$HOME/.local/bin}}:$HOME/.local/bin:$PATH"
 fi
 if [[ -d "$DIR/.git" ]]; then git -C "$DIR" pull --ff-only; else git clone https://github.com/andyleenz/KTVibes.git "$DIR"; fi
-(cd "$DIR" && uv sync --no-dev)
+# PyTorch with CUDA is several GB; only an NVIDIA GPU uses it. KTVIBES_TORCH=cpu or cu128 overrides; auto detects.
+torch="$(printf '%s' "${KTVIBES_TORCH:-auto}" | tr '[:upper:]' '[:lower:]')"
+case $torch in cpu | cu128 | auto) ;; *) echo "KTVIBES_TORCH must be cpu, cu128 or auto, not $KTVIBES_TORCH."; exit 1;; esac
+if [[ $torch == auto ]]; then
+  if [[ "$(uname)" == Darwin ]] || command -v nvidia-smi >/dev/null || [[ -e /proc/driver/nvidia/version ]]; then torch=cu128; else torch=cpu; fi
+fi
+groups="--no-dev"
+if [[ $torch == cpu ]]; then groups="--no-dev --no-group cu128 --group cpu"; echo "Installing the CPU build of PyTorch, without the CUDA libraries."; fi
+(cd "$DIR" && uv sync $groups)
 mkdir -p "$HOME/.local/bin"
 cat > "$HOME/.local/bin/ktvibes" <<LAUNCHER
 #!/usr/bin/env bash
-cd "$DIR" && exec uv run --no-dev ktvibes "\$@"
+cd "$DIR" && exec uv run $groups ktvibes "\$@"
 LAUNCHER
 chmod +x "$HOME/.local/bin/ktvibes"
 echo
-echo "Installed. Run: ktvibes   then open http://localhost:8765 on the TV computer."
+echo "Installed. Run: ktvibes   then open the TV address it prints (usually http://localhost:8765) on the TV computer."
 case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) echo "(Add ~/.local/bin to your PATH, or run $HOME/.local/bin/ktvibes)";; esac

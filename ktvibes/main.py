@@ -338,17 +338,69 @@ def open_browser():
     Waits until KTVibes itself answers, however long a large song cache takes to load. Another program
     on the port doesn't count: KTVibes then can't listen and exits, and this daemon thread goes with it."""
     import time
-    import urllib.request
     import webbrowser
-    while True:
-        try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{PORT}/api/state", timeout=1) as response:
-                data = json.loads(response.read())
-                if isinstance(data, dict) and "upcoming" in data:
-                    return webbrowser.open(f"http://127.0.0.1:{PORT}")
-        except (OSError, ValueError):
-            pass
+    while not is_ktvibes(PORT):
         time.sleep(0.25)
+    webbrowser.open(f"http://127.0.0.1:{PORT}")
+
+def port_in_use(port):
+    """Whether anything answers on this port. Checks IPv6 too: a browser may try localhost as ::1
+    first and reach another program there, though KTVibes itself listens on IPv4. The short timeout
+    matters on Windows, which retries a refused localhost connection for about 2 s."""
+    for host in ("127.0.0.1", "::1"):
+        try:
+            socket.create_connection((host, port), timeout=0.25).close()
+            return True
+        except OSError:
+            pass
+    return False
+
+def is_ktvibes(port):
+    """True if KTVibes answers on this port, False if something else does, None if nothing answers
+    in time (a busy KTVibes, or a program that waits for the client to speak first). Ignores
+    http_proxy, which would otherwise take 127.0.0.1 too."""
+    import urllib.request
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(f"http://127.0.0.1:{port}/api/state", timeout=3) as response:
+            data = json.loads(response.read())
+            return isinstance(data, dict) and "upcoming" in data
+    except Exception as exc:  # not only OSError: a program that doesn't speak HTTP raises http.client errors
+        if isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError):
+            return None
+        return False
+
+PORT_FILE = "server-port"  # in the cache: the port the server using that cache last listened on
+
+def choose_port():
+    """KTVIBES_PORT if set, otherwise the first free port from 8765. Exits if KTVibes already runs
+    on this cache: two servers would share it and fight over the queue. A KTVIBES_REMOTE_URL names
+    the port the phones use, so with one set KTVibes stays on its port too."""
+    import sys
+    fixed = "KTVIBES_PORT" in os.environ or "KTVIBES_REMOTE_URL" in os.environ
+    def running(port):
+        if os.environ.get("KTVIBES_OPEN_BROWSER") == "1":
+            import webbrowser
+            webbrowser.open(f"http://127.0.0.1:{port}")
+        sys.exit(f"KTVibes is already running: open http://localhost:{port}")
+    # The port this cache's server last used comes first: it may sit past a port freed since it started.
+    # A slow answer there counts as KTVibes, busy preparing a song, rather than another program.
+    with suppress(OSError, ValueError):
+        last = int((CACHE / PORT_FILE).read_text())
+        if port_in_use(last) and is_ktvibes(last) is not False:
+            running(last)
+    for port in [PORT] if fixed else range(PORT, PORT + 20):
+        if not port_in_use(port):
+            if port != PORT:
+                print(f"Port {PORT} is in use by another program; using {port}.", flush=True)
+            return port
+        if is_ktvibes(port):
+            running(port)
+        if fixed:
+            also = " (and KTVIBES_REMOTE_URL to match)" if "KTVIBES_REMOTE_URL" in os.environ else ""
+            sys.exit(f"Port {PORT} is already in use by another program. Quit it, or set KTVIBES_PORT "
+                     f"to a free port{also}, for example KTVIBES_PORT={PORT + 1}.")
+    sys.exit(f"Ports {PORT}-{PORT + 19} are all in use. Set KTVIBES_PORT to a free port.")
 
 def run():
     """`uv run ktvibes`: one process only, since queue state and the model live in memory."""
@@ -356,14 +408,11 @@ def run():
     if sys.argv[1:] == ["update"]:
         return update()
     import uvicorn
-    try:
-        socket.create_connection(("127.0.0.1", PORT), timeout=1).close()
-    except OSError:
-        pass  # nothing there, as expected
-    else:
-        # Something already answers here (another KTVibes, or an old dev server); uvicorn would only fail later.
-        sys.exit(f"Port {PORT} is already in use by another program. Quit it, or start KTVibes with "
-                 f"KTVIBES_PORT set to a free port (for example KTVIBES_PORT={PORT + 1}).")
+    global PORT
+    PORT = choose_port()
+    with suppress(OSError):
+        CACHE.mkdir(parents=True, exist_ok=True)
+        (CACHE / PORT_FILE).write_text(str(PORT))
     if os.environ.get("KTVIBES_OPEN_BROWSER") == "1":
         import threading
         threading.Thread(target=open_browser, daemon=True).start()
@@ -371,5 +420,5 @@ def run():
         # Common right after installing: the terminal predates the install and has a stale PATH.
         print(f"WARNING: {', '.join(missing)} not found on PATH. Songs can't be prepared until it is installed.\n"
               "If you just installed it, open a new terminal and run ktvibes again.", flush=True)
-    print(f"Phone remote: {remote_url()}", flush=True)
+    print(f"TV: http://localhost:{PORT}\nPhone remote: {remote_url()}", flush=True)
     uvicorn.run(app, host="0.0.0.0", port=PORT)

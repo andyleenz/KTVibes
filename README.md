@@ -62,7 +62,7 @@ uv sync
 uv run ktvibes
 ```
 
-Plan for about 8 GB of disk: the install itself is 6.5 GB (mostly PyTorch with CUDA), and the first song downloads the separation model (80 MB) and the alignment model (1.2 GB). On a clean Ubuntu 24.04 machine the installer took under 5 minutes.
+Plan for about 8 GB of disk with an NVIDIA GPU: the install itself is 6.5 GB (mostly PyTorch with CUDA), and the first song downloads the separation model (80 MB) and the alignment model (1.2 GB). Without an NVIDIA GPU the installers pick the CPU build of PyTorch instead, which is several GB smaller. To choose yourself, set `KTVIBES_TORCH` to `cpu` or `cu128` before installing (`auto`, the default, checks for a GPU). The Linux AppImage remembers that choice until you start it with `KTVIBES_TORCH=auto`. A manual install on a computer without an NVIDIA GPU should add `--no-group cu128 --group cpu` to both `uv sync` and `uv run`. On a clean Ubuntu 24.04 machine the installer took under 5 minutes.
 
 **Desktop apps**
 
@@ -77,7 +77,7 @@ Allow incoming connections if your firewall asks, so phones can reach the remote
 ## Use
 
 1. Run `ktvibes`.
-2. On the TV computer, open `http://localhost:8765` and click **Enable sound**. Click **Fullscreen** if you like.
+2. On the TV computer, open the TV address `ktvibes` prints (`http://localhost:8765`, or the next free port if another program uses 8765) and click **Enable sound**. Click **Fullscreen** if you like.
 3. Scan the QR code with a phone, search for a song, and tap it to queue it.
 
 The first song starts as soon as it is ready. Later songs are prepared while earlier ones play, so queue a few ahead; without a GPU, a song takes a minute or so to prepare. Re-queuing a song is instant because everything is cached in `cache/`.
@@ -117,7 +117,7 @@ This pulls the latest version; the next `ktvibes` installs any new dependencies.
 
 | Variable | Default | |
 |---|---|---|
-| `KTVIBES_PORT` | `8765` | Server port |
+| `KTVIBES_PORT` | `8765` | Server port. Unset, KTVibes moves to the next free port when another program uses 8765 (not when `KTVIBES_REMOTE_URL` is set, since the QR code shows that address as given) |
 | `KTVIBES_REMOTE_URL` | detected | Address in the QR code. Set it if detection picks the wrong network, e.g. with a VPN: `http://<pc-ip>:8765` (the QR code adds `/remote`) |
 | `KTVIBES_CACHE` | `./cache` | Where songs are stored, about 30 MB each |
 | `KTVIBES_COOKIES_FROM_BROWSER` | unset | If songs fail with "Sign in to confirm you're not a bot", set this to a browser you're signed in to YouTube with (`chrome`, `firefox`, `edge`, `safari`…), and KTVibes uses its YouTube cookies |

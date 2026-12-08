@@ -1,7 +1,7 @@
 #define AppName "KTVibes"
 ; The release workflow passes /DAppVersion=<version from pyproject.toml>; this is only the default for local builds.
 #ifndef AppVersion
-  #define AppVersion "0.9.1"
+  #define AppVersion "0.9.2"
 #endif
 #define AppPublisher "Andrew Lee"
 
@@ -58,6 +58,7 @@ Type: filesandordirs; Name: "{app}\ktvibes"
 Type: filesandordirs; Name: "{app}\static"
 Type: filesandordirs; Name: "{app}\.venv"
 Type: filesandordirs; Name: "{app}\.uv-cache"
+Type: files; Name: "{app}\uv-groups.txt"
 Type: filesandordirs; Name: "{app}\tools"
 Type: filesandordirs; Name: "{app}\.installer-temp"
 Type: files; Name: "{app}\setup.log"

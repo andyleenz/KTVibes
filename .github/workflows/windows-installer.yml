@@ -103,6 +103,9 @@ jobs:
           foreach ($path in 'KTVibes.cmd', 'tools\uv\uv.exe', 'tools\ffmpeg\bin\ffmpeg.exe', 'tools\node\node.exe', '.venv') {
             if (-not (Test-Path (Join-Path $env:APP_DIR $path))) { throw "Missing after install: $path" }
           }
+          # The runner has no NVIDIA GPU, so setup should pick the CPU build of PyTorch, without the CUDA libraries.
+          if ((Get-Content (Join-Path $env:APP_DIR 'uv-groups.txt')) -notmatch '--group cpu') { throw 'Setup chose the CUDA build of PyTorch.' }
+          if (Test-Path (Join-Path $env:APP_DIR '.venv\Lib\site-packages\nvidia')) { throw 'The CUDA libraries were installed.' }
 
       - name: Start KTVibes and check its pages
         shell: pwsh

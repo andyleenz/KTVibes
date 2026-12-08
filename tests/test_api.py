@@ -227,7 +227,7 @@ class APITests(unittest.TestCase):
             started = []
             with patch.dict('os.environ', {'KTVIBES_OPEN_BROWSER': value}), patch('sys.argv', ['ktvibes']), \
                  patch.object(uvicorn, 'run'), patch.object(self.main.worker, 'missing_tools', return_value=[]), \
-                 patch.object(self.main.socket, 'create_connection', side_effect=OSError), \
+                 patch.object(self.main, 'choose_port', return_value=8765), \
                  patch.object(threading, 'Thread', lambda target, daemon: started.append(target) or Mock()):
                 self.main.run()
             self.assertEqual(started, [self.main.open_browser] if opens else [])
@@ -239,19 +239,120 @@ class APITests(unittest.TestCase):
         out = io.StringIO()
         with patch('sys.argv', ['ktvibes']), patch.object(uvicorn, 'run'), \
              patch.object(self.main.worker, 'missing_tools', return_value=[]), \
-             patch.object(self.main.socket, 'create_connection', side_effect=OSError), \
+             patch.object(self.main, 'choose_port', return_value=8765), \
              patch.object(self.main, 'remote_url', return_value='http://10.0.0.5:8765/remote'), patch('sys.stdout', out):
             self.main.run()
         self.assertIn('Phone remote: http://10.0.0.5:8765/remote', out.getvalue())
 
-    def test_run_refuses_a_port_another_program_holds(self):
+    def run_with_ports(self, busy, ktvibes=None, env=None, last=None):
+        """Run with the given ports, or (host, port) pairs, held by other programs. ktvibes maps some
+        of those ports to what is_ktvibes says there (True, or None for no answer in time); last is the
+        port the cache records. Returns the port uvicorn was started on, or the SystemExit raised instead."""
+        import io
+        import os
         import uvicorn
-        with patch('sys.argv', ['ktvibes']), patch.object(uvicorn, 'run') as run, \
-             patch.object(self.main.socket, 'create_connection', return_value=Mock()):
-            with self.assertRaises(SystemExit) as stopped:
+        ktvibes = ktvibes or {}
+        def connect(address, timeout):
+            if address[1] in busy or address in busy:
+                return Mock()
+            raise OSError
+        cache = Path(tempfile.mkdtemp(dir=self.temp.name))
+        if last:
+            (cache / self.main.PORT_FILE).write_text(str(last))
+        with patch.dict('os.environ', env or {}), patch.object(self.main, 'PORT', 8765), \
+             patch.object(self.main, 'CACHE', cache), \
+             patch('sys.argv', ['ktvibes']), patch.object(uvicorn, 'run') as run, \
+             patch.object(self.main.worker, 'missing_tools', return_value=[]), \
+             patch.object(self.main.socket, 'create_connection', side_effect=connect), \
+             patch.object(self.main, 'is_ktvibes', side_effect=lambda port: ktvibes.get(port, False)), \
+             patch('sys.stdout', io.StringIO()):
+            for name in ('KTVIBES_PORT', 'KTVIBES_REMOTE_URL'):
+                if name not in (env or {}):
+                    os.environ.pop(name, None)
+            try:
                 self.main.run()
-        self.assertIn(f'Port {self.main.PORT} is already in use', str(stopped.exception.code))
-        run.assert_not_called()
+            except SystemExit as stopped:
+                run.assert_not_called()
+                return stopped
+            port = run.call_args.kwargs['port']
+            self.assertEqual((cache / self.main.PORT_FILE).read_text(), str(port))
+            return port
+
+    def test_run_moves_to_the_next_free_port(self):
+        self.assertEqual(self.run_with_ports(busy=()), 8765)
+        self.assertEqual(self.run_with_ports(busy={8765, 8766}), 8767)
+        # A program that doesn't answer in time is another program too, unless the cache says KTVibes ran there.
+        self.assertEqual(self.run_with_ports(busy={8765}, ktvibes={8765: None}), 8766)
+
+    def test_run_checks_ipv6_localhost_too(self):
+        # A browser may reach another program on [::1]:8765 while KTVibes listens on IPv4 only.
+        self.assertEqual(self.run_with_ports(busy={('::1', 8765)}), 8766)
+
+    def test_run_does_not_start_a_second_ktvibes(self):
+        stopped = self.run_with_ports(busy={8765, 8766}, ktvibes={8766: True})
+        self.assertIn('already running: open http://localhost:8766', str(stopped.code))
+
+    def test_run_finds_ktvibes_past_a_free_port(self):
+        # KTVibes moved to 8767 while 8766 was busy; 8766 has been freed since.
+        stopped = self.run_with_ports(busy={8765, 8767}, ktvibes={8767: True}, last=8767)
+        self.assertIn('already running: open http://localhost:8767', str(stopped.code))
+
+    def test_run_counts_a_slow_answer_on_the_last_port_as_ktvibes(self):
+        # Busy preparing a song, KTVibes may take longer than the check waits.
+        stopped = self.run_with_ports(busy={8765}, ktvibes={8765: None}, last=8765)
+        self.assertIn('already running: open http://localhost:8765', str(stopped.code))
+        # A port recorded long ago and free now is no reason to stop.
+        self.assertEqual(self.run_with_ports(busy=(), last=8770), 8765)
+
+    def test_run_keeps_the_port_a_remote_url_names(self):
+        # The QR code shows KTVIBES_REMOTE_URL as given; moving ports would send phones elsewhere.
+        stopped = self.run_with_ports(busy={8765}, env={'KTVIBES_REMOTE_URL': 'http://10.0.0.5:8765'})
+        self.assertIn('Port 8765 is already in use', str(stopped.code))
+        self.assertIn('set KTVIBES_PORT to a free port (and KTVIBES_REMOTE_URL to match)', str(stopped.code))
+
+    def test_ktvibes_check_survives_programs_that_do_not_speak_http(self):
+        from contextlib import suppress
+        import socket
+        import threading
+        listener = socket.socket()
+        listener.bind(('127.0.0.1', 0))
+        listener.listen()
+        def serve():
+            with suppress(OSError):
+                while True:
+                    conn, _ = listener.accept()
+                    conn.sendall(b'SSH-2.0-OpenSSH_9.0\r\n')
+                    conn.close()
+        threading.Thread(target=serve, daemon=True).start()
+        try:
+            self.assertIs(self.main.is_ktvibes(listener.getsockname()[1]), False)
+        finally:
+            listener.close()
+
+    def test_ktvibes_check_ignores_http_proxy(self):
+        import http.server
+        import threading
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = b'{"upcoming": []}'
+                self.send_response(200)
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            def log_message(self, *args):
+                pass
+        server = http.server.HTTPServer(('127.0.0.1', 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            with patch.dict('os.environ', {'http_proxy': 'http://127.0.0.1:9', 'no_proxy': ''}):
+                self.assertTrue(self.main.is_ktvibes(server.server_address[1]))
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_run_refuses_a_chosen_port_another_program_holds(self):
+        stopped = self.run_with_ports(busy={8765}, env={'KTVIBES_PORT': '8765'})
+        self.assertIn('Port 8765 is already in use', str(stopped.code))
 
     def test_browser_opens_once_ktvibes_answers(self):
         # A large cache can take a while to load; the page must not open on a refused connection,
@@ -265,7 +366,7 @@ class APITests(unittest.TestCase):
             if isinstance(answer, Exception):
                 raise answer
             return answer
-        with patch.object(urllib.request, 'urlopen', urlopen), patch('time.sleep') as sleep, patch('webbrowser.open') as opened:
+        with patch.object(urllib.request, 'build_opener', return_value=Mock(open=urlopen)), patch('time.sleep') as sleep, patch('webbrowser.open') as opened:
             self.main.open_browser()
         self.assertEqual(sleep.call_count, 2)
         opened.assert_called_once_with(f'http://127.0.0.1:{self.main.PORT}')

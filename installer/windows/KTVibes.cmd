@@ -6,5 +6,8 @@ set "UV_PYTHON_INSTALL_DIR=%APP_DIR%tools\python"
 set "UV_CACHE_DIR=%APP_DIR%.uv-cache"
 set "TORCH_HOME=%APP_DIR%cache\models"
 set "KTVIBES_OPEN_BROWSER=1"
+rem Setup records which PyTorch build it installed (CPU without an NVIDIA GPU); keep that one.
+set "UV_GROUPS=--no-dev"
+if exist "%APP_DIR%uv-groups.txt" set /p UV_GROUPS=<"%APP_DIR%uv-groups.txt"
 cd /d "%APP_DIR%"
-"%APP_DIR%tools\uv\uv.exe" run --locked --no-dev ktvibes
+"%APP_DIR%tools\uv\uv.exe" run --locked %UV_GROUPS% ktvibes
