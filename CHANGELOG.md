@@ -4,8 +4,10 @@ Notable changes to KTVibes. To get the latest version, see [Updating](README.md#
 
 ## [Unreleased]
 
+## [0.9.2] - 2026-12-09
+
 ### Changed
-- Computers without an NVIDIA GPU get the CPU build of PyTorch, without the CUDA libraries: an install several GB smaller. The install scripts, the Windows installer and the Linux AppImage check for an NVIDIA GPU; set `KTVIBES_TORCH` to `cpu` or `cu128` to choose yourself. To shrink an existing install, run the install command again. *(Reported by ByteBeat666.)*
+- Computers without an NVIDIA GPU get the CPU build of PyTorch, without the CUDA libraries: an install several GB smaller. The install scripts, the Windows installer and the Linux AppImage check for an NVIDIA GPU; set `KTVIBES_TORCH` to `cpu` or `cu128` to choose yourself. To shrink an existing script install, run the install command again; the Windows installer and the AppImage switch on their next update. *(Reported by ByteBeat666.)*
 
 ### Fixed
 - When another program already uses port 8765, KTVibes starts on the next free port and prints the TV address, instead of stopping. It also checks IPv6, where a browser opening `localhost` could reach the other program and show a 404. Setting `KTVIBES_PORT` still picks one port exactly, and so does `KTVIBES_REMOTE_URL`, so the QR code stays right. A second start still finds KTVibes already running on any of these ports and opens it. *(Reported by ByteBeat666.)*
@@ -157,7 +159,8 @@ Most of this release is the work of [Jeff Shih](https://github.com/JeffShih-wiwy
 
 First public release: YouTube search from a phone remote, AI vocal removal, synced lyrics with per-word timing, pronunciation guides (pinyin, jyutping, Korean romanization, romaji, Hangul), key and speed control, and one-line installers for Linux, macOS and Windows.
 
-[Unreleased]: https://github.com/andyleenz/KTVibes/compare/v0.9.1...HEAD
+[Unreleased]: https://github.com/andyleenz/KTVibes/compare/v0.9.2...HEAD
+[0.9.2]: https://github.com/andyleenz/KTVibes/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/andyleenz/KTVibes/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/andyleenz/KTVibes/compare/v0.6.2...v0.9.0
 [0.6.2]: https://github.com/andyleenz/KTVibes/compare/v0.6.1...v0.6.2
