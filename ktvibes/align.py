@@ -4,10 +4,14 @@ LRCLIB gives line start times. Inside each line, torchaudio's multilingual MMS
 aligner finds where each romanized character or word is sung. Lines it cannot
 align confidently keep the vocal-energy estimate from lyrics.time_units.
 """
+import logging
 import re
 import threading
 import unicodedata
+from . import device as compute_device
 from .lyrics import CJK, HANGUL, echo, japanese, line_end, romaji, romanize, split_units
+
+log = logging.getLogger(__name__)
 
 _bundle = _model = None
 _lock = threading.Lock()
@@ -36,12 +40,12 @@ def spoken_letters(units: list[str]) -> list[str]:
 def _load():
     global _bundle, _model
     if _model is None:
-        import torch
         from torchaudio.pipelines import MMS_FA
         _bundle = MMS_FA
-        # Apple's GPU runs the speech model about twice as fast as the CPU, with the same timings.
-        device = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
-        _model = MMS_FA.get_model().to(device).eval()
+        # GPU runs the speech model faster than the CPU, with the same timings.
+        dev = compute_device.select()
+        _model = MMS_FA.get_model().to(dev).eval()
+        log.info("Alignment model loaded on %s", compute_device.describe(dev))
     return _bundle, _model
 
 def warm():
@@ -99,8 +103,8 @@ def align(lines: list[dict], samples, rate: int, pad: float = 0.4, progress=None
                 return
             with torch.inference_mode():
                 emission, _ = model(clip[None].to(device))
-            if device.type == "mps":
-                emission = emission.cpu()  # the aligner itself runs only on the CPU or CUDA
+            if device.type != "cuda" or torch.version.hip:
+                emission = emission.cpu()  # forced_align has no MPS, XPU, or ROCm/HIP kernel
             try:
                 spans = iter(aligner(emission[0], tokenizer([w for index in group for w in words[index]])))
             except Exception:

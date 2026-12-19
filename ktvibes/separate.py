@@ -1,4 +1,5 @@
-"""One lazily loaded model on CUDA, Apple MPS, or CPU. Run: uv run python -m ktvibes.separate AUDIO OUTPUT_DIR"""
+"""One lazily loaded model on CUDA/ROCm, Intel XPU, Apple MPS, or CPU. Run: uv run python -m ktvibes.separate AUDIO OUTPUT_DIR"""
+import logging
 from pathlib import Path
 import sys
 import threading
@@ -7,22 +8,23 @@ import torch
 from demucs.apply import apply_model
 from demucs.audio import AudioFile
 from demucs.pretrained import get_model
+from . import device as compute_device
 from . import stems as stem_files
 
+log = logging.getLogger(__name__)
 _model = None
+_selected = None
 _lock = threading.Lock()
 
 def _device() -> str:
-    if torch.cuda.is_available():
-        return "cuda"
-    if torch.backends.mps.is_available():
-        return "mps"
-    return "cpu"
+    return _selected or compute_device.select()
 
 def _load():
-    global _model
+    global _model, _selected
     if _model is None:
-        _model = get_model("htdemucs").to(_device()).eval()
+        _selected = compute_device.select()
+        _model = get_model("htdemucs").to(_selected).eval()
+        log.info("Separation model loaded on %s", compute_device.describe(_selected))
 
 def warm():
     """Load the model ahead of the first song, so its preparation doesn't wait on it."""
