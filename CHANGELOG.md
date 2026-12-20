@@ -4,6 +4,9 @@ Notable changes to KTVibes. To get the latest version, see [Updating](README.md#
 
 ## [Unreleased]
 
+### Changed
+- New songs can be ready sooner. KTVibes looks up lyrics while separating vocals and times the words while the video downloads and the audio is checked for trailing silence.
+
 ### Fixed
 - The phone's lyrics viewer no longer jumps back to the previous line when a remote control changes or a TV progress update arrives late.
 

@@ -127,10 +127,13 @@ async def run(state, cache: Path):
             # A removed song stops holding up the queue; a download already running finishes on its own.
             if item is not state.current and item not in state.upcoming:
                 raise Removed
+        lookup = ending = None
         try:
             folder.mkdir(parents=True, exist_ok=True)
             meta_path = folder / "meta.json"
             meta = songbook.read(meta_path) or {}
+            identity = [item["artist"], item["title"]]
+            same = meta.get("lyrics_identity") == identity
             # The (larger, optional) video downloads while the audio is fetched and separated.
             video = None
             if not (folder / "video.mp4").is_file():
@@ -146,21 +149,16 @@ async def run(state, cache: Path):
                         await state.broadcast()
                         meta.update(await asyncio.to_thread(youtube.download, item["id"], folder, reporter(state, item, "audio")))
                         check()
+                    # On a first play YouTube already knows the title and approximate duration.
+                    # Leave existing lyric caches alone and wait for the stems if duration is unknown.
+                    if not same and meta.get("duration"):
+                        lookup = asyncio.create_task(lyrics.fetch(*identity, meta["duration"], (meta.get("source_title") or "",)))
                     item["status"], item["step"], item["progress"] = "separating", "vocals", 0.0
                     await state.broadcast()
                     meta["separation_seconds"], gain = await asyncio.to_thread(separate, folder / "audio.m4a", folder, reporter(state, item, "vocals"))
                 meta["stem_gain"] = gain
                 save_meta(folder, meta)  # the gain must survive even if a later step fails
             check()
-            if video and not video.done():
-                item["status"], item["step"], item["progress"] = "downloading", "video", 0.0
-                await state.broadcast()
-                while not video.done():
-                    await asyncio.wait({video}, timeout=0.5)
-                    check()
-            if video and (warning := await video):
-                item["video_warning"] = warning
-            item["video"] = (folder / "video.mp4").is_file()
             item["duration"] = sf.info(stems.path(folder, "no_vocals")).duration
             # Where the song stops, before any trailing silence: Classic scores it there. Remembered per stem
             # file, and left unset (the TV waits for the file's end) if a stem can't be read.
@@ -168,17 +166,12 @@ async def run(state, cache: Path):
             meta.pop("music_end", None)  # the old instrumental-only value
             known = meta.get("song_end")
             if stamps and not (isinstance(known, list) and len(known) == 2 and known[0] == stamps):
-                end = await asyncio.to_thread(stems.song_end, folder)
-                known = meta["song_end"] = [stamps, end] if end else None
-            if stamps and known:
-                item["music_end"] = known[1]
+                ending = asyncio.create_task(asyncio.to_thread(stems.song_end, folder))
             item["gain"] = float(meta.get("stem_gain") or 1)
             item["status"], item["step"], item["progress"] = "syncing", None, None
             await state.broadcast()
-            identity = [item["artist"], item["title"]]
             cached = (folder / "lyrics.lrc").read_text(encoding="utf-8") if (folder / "lyrics.lrc").is_file() else ""
             raw = ""
-            same = meta.get("lyrics_identity") == identity
             if same and lyrics.parse_lrc(cached):
                 raw = cached
                 item["lyrics"] = lyrics.parse_lrc(cached)
@@ -186,7 +179,12 @@ async def run(state, cache: Path):
                 pass  # LRCLIB had none recently; "Lyrics language…" on the remote still searches
             else:
                 try:
-                    result = await lyrics.fetch(*identity, item["duration"], (meta.get("source_title") or "",))
+                    if lookup and abs(meta["duration"] - item["duration"]) <= 1:
+                        result = await lookup
+                    else:
+                        if lookup:
+                            lookup.cancel()
+                        result = await lyrics.fetch(*identity, item["duration"], (meta.get("source_title") or "",))
                     raw, item["lyrics"] = result["raw"], result["lines"]
                     if result.get("partial"):
                         pass  # LRCLIB cut the search short: sing what it found, but don't keep it as the answer
@@ -201,6 +199,7 @@ async def run(state, cache: Path):
                 except Exception:
                     log.exception("Lyrics unavailable for %s", item["id"])
                     item["lyrics_warning"] = "Lyrics unavailable; audio is ready."
+            check()
             if item["lyrics"]:
                 item["step"], item["progress"] = "timing", 0.0
                 await state.broadcast()
@@ -209,6 +208,22 @@ async def run(state, cache: Path):
                     lyrics.line_starts(item["lyrics"])  # cheap, so kept out of the timing cache
                 except Exception:
                     log.exception("Word timing unavailable for %s", item["id"])
+            check()
+            if ending:
+                end = await ending
+                known = meta["song_end"] = [stamps, end] if end else None
+            if stamps and known:
+                item["music_end"] = known[1]
+            if video and not video.done():
+                save_meta(folder, meta)  # keep the lyric identity with the LRC even if removed during the wait
+                item["status"], item["step"], item["progress"] = "downloading", "video", 0.0
+                await state.broadcast()
+                while not video.done():
+                    await asyncio.wait({video}, timeout=0.5)
+                    check()
+            if video and (warning := await video):
+                item["video_warning"] = warning
+            item["video"] = (folder / "video.mp4").is_file()
             item["offset"] = float(meta.get("lyric_offset") or 0)
             meta.update(duration=item["duration"], artist=item["artist"], title=item["title"])
             item["number"] = songbook.assign(cache, meta)
@@ -227,4 +242,11 @@ async def run(state, cache: Path):
             # A missing ffmpeg or Node.js surfaces as an obscure "WinError 2"; say what to fix instead.
             item["error"] = f"{' and '.join(missing)} not found. Install, open a new terminal, restart KTVibes, then Retry." if missing else youtube.explain(exc)
             state.promote()
+        finally:
+            # A failed separation or removal can leave a lookup or silence scan outstanding.
+            pending = [task for task in (lookup, ending) if task is not None]
+            for task in pending:
+                task.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
         await state.broadcast()

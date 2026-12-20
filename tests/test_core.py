@@ -404,6 +404,68 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(state.current)
 
 class WorkerRunTests(unittest.IsolatedAsyncioTestCase):
+    async def test_first_play_overlaps_lyrics_with_separation_and_timing_with_video_and_scan(self):
+        import threading
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from ktvibes import worker
+        state = State()
+        loop = asyncio.get_running_loop()
+        lookup, timing = asyncio.Event(), asyncio.Event()
+        release_audio, release_media = threading.Event(), threading.Event()
+
+        async def fetch(*args):
+            lookup.set()
+            return {'raw': '[00:01]Song', 'lines': [{'t': 1, 'text': 'Song'}]}
+
+        def separate(source, folder, progress):
+            release_audio.wait(10)
+            for name in worker.stems.NAMES:
+                (folder / f'{name}.opus').touch()
+            return 1, 2
+
+        def timed(folder, raw, path, lines, progress):
+            loop.call_soon_threadsafe(timing.set)
+            return lines
+
+        def video(*args):
+            release_media.wait(10)
+
+        def song_end(folder):
+            release_media.wait(10)
+            return 97
+
+        with tempfile.TemporaryDirectory() as temp, \
+             patch.object(worker, 'warm_models'), \
+             patch.object(worker.youtube, 'download', return_value={'duration': 100, 'source_title': 'Original'}), \
+             patch.object(worker, 'fetch_video', video), \
+             patch.object(worker, 'separate', separate), \
+             patch.object(worker.stems, 'song_end', song_end), \
+             patch.object(worker.sf, 'info', return_value=SimpleNamespace(duration=100.25)), \
+             patch.object(worker.lyrics, 'fetch', side_effect=fetch) as request, \
+             patch.object(worker, 'timed_lyrics', timed):
+            item = await state.add('aaaaaaaaaaa', 'A', 'Song')
+            task = asyncio.create_task(worker.run(state, Path(temp)))
+            try:
+                await asyncio.wait_for(lookup.wait(), 3)
+                self.assertEqual(item['step'], 'vocals')
+                release_audio.set()
+                await asyncio.wait_for(timing.wait(), 3)
+                self.assertIsNone(state.current)
+                release_media.set()
+                async with asyncio.timeout(3):
+                    while state.current is None:
+                        await asyncio.sleep(.01)
+                request.assert_awaited_once_with('A', 'Song', 100, ('Original',))
+                self.assertEqual(item['duration'], 100.25)
+                self.assertEqual(item['music_end'], 97)
+            finally:
+                release_audio.set()
+                release_media.set()
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+
     async def test_removed_song_stops_holding_up_the_queue(self):
         import tempfile, threading
         from pathlib import Path
