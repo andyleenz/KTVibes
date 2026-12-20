@@ -135,18 +135,16 @@ try {
         if ($pythonExitCode -ne 0) {
             Write-Host 'uv could not create its Python minor-version junction; using the installed Python executable directly.'
         }
-        Set-InstallStatus 'Installing KTVibes and Python packages (PyTorch may take several minutes)...'
-        Write-Host 'Installing KTVibes and Python packages. PyTorch downloads can take several minutes...'
-        # PyTorch with CUDA is several GB; only an NVIDIA GPU uses it. KTVIBES_TORCH=cpu or cu128 overrides; auto detects.
-        # KTVibes.cmd reads the choice back, so its uv run keeps the same build.
-        $torch = if ($env:KTVIBES_TORCH) { $env:KTVIBES_TORCH.ToLower() } else { 'auto' }
-        if ($torch -notin @('cpu', 'cu128', 'auto')) { throw "KTVIBES_TORCH must be cpu, cu128 or auto, not $env:KTVIBES_TORCH." }
-        if ($torch -eq 'auto') {
-            $nvidia = (Get-Command nvidia-smi -ErrorAction SilentlyContinue) -or
-                (Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Where-Object Name -match 'NVIDIA')
-            $torch = if ($nvidia) { 'cu128' } else { 'cpu' }
+        Set-InstallStatus 'Checking for an NVIDIA GPU...'
+        $torch = & $pythonExecutable -I (Join-Path $InstallDir 'ktvibes\torch_build.py')
+        if ($LASTEXITCODE -ne 0) { throw 'Could not determine the PyTorch build. Check KTVIBES_TORCH.' }
+        if ($torch -eq 'cu128') {
+            $groups = @('--no-dev')
+            Set-InstallStatus 'Installing KTVibes with NVIDIA CUDA 12.8 PyTorch (several GB)...'
+        } else {
+            $groups = @('--no-dev', '--no-group', 'cu128', '--group', 'cpu')
+            Set-InstallStatus 'Installing KTVibes with CPU-only PyTorch (no NVIDIA downloads)...'
         }
-        $groups = if ($torch -eq 'cpu') { @('--no-dev', '--no-group', 'cu128', '--group', 'cpu') } else { @('--no-dev') }
         Write-Host "PyTorch build: $torch"
         Set-Content -LiteralPath (Join-Path $InstallDir 'uv-groups.txt') -Value ($groups -join ' ') -Encoding ASCII
         & $uv sync --locked @groups --python $pythonExecutable

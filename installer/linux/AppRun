@@ -161,7 +161,7 @@ main() {
     if ((notify)); then  # still no terminal: keep a log
         exec >"$LOG" 2>&1
         progress=(-sS)
-        tell "Starting KTVibes. The first start downloads several GB and can take a while. Log: $LOG"
+        tell "Starting KTVibes. The first start downloads packages and AI models. Log: $LOG"
     fi
     trap finish EXIT
     trap 'exit 130' INT
@@ -178,9 +178,6 @@ main() {
     export UV_PROJECT_ENVIRONMENT="$DATA/venv" KTVIBES_PORT="$PORT"
     export KTVIBES_CACHE="${KTVIBES_CACHE:-$DATA/cache}" KTVIBES_OPEN_BROWSER="${KTVIBES_OPEN_BROWSER:-1}"
     unset VIRTUAL_ENV
-    if [[ -x $DATA/venv/bin/ktvibes ]]; then log "Checking KTVibes packages…"
-    else log "Installing KTVibes packages. PyTorch alone is several GB, so the first start takes a while…"; fi
-    # PyTorch with CUDA is several GB; only an NVIDIA GPU uses it. KTVIBES_TORCH=cpu or cu128 overrides.
     # An override is saved, so it need not be repeated on every start; KTVIBES_TORCH=auto drops it.
     local groups=(--no-dev) torch=${KTVIBES_TORCH:-}
     torch=${torch,,}
@@ -190,11 +187,12 @@ main() {
         '') [[ ! -f $DATA/pytorch-build ]] || torch=$(<"$DATA/pytorch-build") ;;
         *) fail "KTVIBES_TORCH must be cpu, cu128 or auto, not $torch." ;;
     esac
-    if [[ -z $torch ]]; then
-        if command -v nvidia-smi >/dev/null || [[ -e /proc/driver/nvidia/version ]]; then torch=cu128; else torch=cpu; fi
-    fi
-    [[ $torch != cpu ]] || groups+=(--no-group cu128 --group cpu)
-    log "PyTorch build: $torch"
+    torch=$(uv run --no-project --python 3.12 python -I "$DATA/project/ktvibes/torch_build.py" "${torch:-auto}")
+    case $torch in
+        cpu) groups+=(--no-group cu128 --group cpu); log "PyTorch build: cpu (no NVIDIA downloads)" ;;
+        cu128) log "PyTorch build: cu128 (NVIDIA CUDA 12.8, several GB on first install)" ;;
+        *) fail "Unexpected PyTorch build: $torch" ;;
+    esac
     uv sync --project "$DATA/project" --locked "${groups[@]}"
 
     log "Starting the KTVibes server…"

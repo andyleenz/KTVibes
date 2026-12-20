@@ -23,16 +23,16 @@ if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
     Refresh
 }
 if (Test-Path (Join-Path $dir ".git")) { git -C $dir pull --ff-only; Check "git pull" } else { git clone https://github.com/andyleenz/KTVibes.git $dir; Check "git clone" }
-# PyTorch with CUDA is several GB; only an NVIDIA GPU uses it. $env:KTVIBES_TORCH = cpu or cu128 overrides; auto detects.
-$torch = if ($env:KTVIBES_TORCH) { $env:KTVIBES_TORCH.ToLower() } else { "auto" }
-if ($torch -notin @("cpu", "cu128", "auto")) { throw "KTVIBES_TORCH must be cpu, cu128 or auto, not $env:KTVIBES_TORCH." }
-if ($torch -eq "auto") {
-    $nvidia = (Get-Command nvidia-smi -ErrorAction SilentlyContinue) -or
-        (Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Where-Object Name -match 'NVIDIA')
-    $torch = if ($nvidia) { "cu128" } else { "cpu" }
+# Probe without syncing the project's default CUDA dependencies.
+$torch = uv run --no-project --python 3.12 python -I (Join-Path $dir 'ktvibes\torch_build.py')
+Check "PyTorch build detection"
+if ($torch -eq 'cu128') {
+    $groups = @('--no-dev')
+    Write-Host 'Installing NVIDIA CUDA 12.8 PyTorch (several GB).'
+} else {
+    $groups = @('--no-dev', '--no-group', 'cu128', '--group', 'cpu')
+    Write-Host 'Installing CPU-only PyTorch (no NVIDIA downloads).'
 }
-$groups = if ($torch -eq "cpu") { @("--no-dev", "--no-group", "cu128", "--group", "cpu") } else { @("--no-dev") }
-if ($torch -eq "cpu") { Write-Host "Installing the CPU build of PyTorch, without the CUDA libraries." }
 Push-Location $dir; uv sync @groups; $synced = $LASTEXITCODE; Pop-Location
 if ($synced -ne 0) { throw "uv sync failed (exit code $synced)" }
 $bin = Join-Path $HOME ".local\bin"

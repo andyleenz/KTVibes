@@ -8,6 +8,7 @@ Notable changes to KTVibes. To get the latest version, see [Updating](README.md#
 - New songs can be ready sooner. KTVibes looks up lyrics while separating vocals and times the words while the video downloads and the audio is checked for trailing silence.
 
 ### Fixed
+- Windows and Linux installers now check that the NVIDIA driver reports a GPU before downloading CUDA. Windows also defaults to CPU if its saved build choice goes missing.
 - The phone's lyrics viewer no longer jumps back to the previous line when a remote control changes or a TV progress update arrives late.
 
 ## [0.9.2] - 2026-12-09

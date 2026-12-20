@@ -58,11 +58,18 @@ This installs Git, FFmpeg, Node.js and uv with `winget` if they are missing. Wor
 
 ```bash
 git clone https://github.com/andyleenz/KTVibes.git && cd KTVibes
-uv sync
-uv run ktvibes
+# Windows or Linux without an NVIDIA GPU
+uv sync --no-group cu128 --group cpu
+uv run --no-group cu128 --group cpu ktvibes
 ```
 
-Plan for about 8 GB of disk with an NVIDIA GPU: the install itself is 6.5 GB (mostly PyTorch with CUDA), and the first song downloads the separation model (80 MB) and the alignment model (1.2 GB). Without an NVIDIA GPU the installers pick the CPU build of PyTorch instead, which is several GB smaller. To choose yourself, set `KTVIBES_TORCH` to `cpu` or `cu128` before installing (`auto`, the default, checks for a GPU). The Linux AppImage remembers that choice until you start it with `KTVIBES_TORCH=auto`. A manual install on a computer without an NVIDIA GPU should add `--no-group cu128 --group cpu` to both `uv sync` and `uv run`. On a clean Ubuntu 24.04 machine the installer took under 5 minutes.
+For NVIDIA or macOS, use `uv sync` and `uv run ktvibes` without the group flags. On Windows and Linux, plain `uv run` selects CUDA even if you previously installed the CPU build. Keep the CPU flags on each manual run or use the installer’s launcher.
+
+**Download sizes and GPU selection**
+
+Windows and Linux installers select CUDA only when `nvidia-smi` reports a GPU. If the query fails or takes longer than five seconds, they select CPU-only PyTorch. Windows Setup records the choice in `setup.log` in the install folder. To override detection, set `KTVIBES_TORCH` to `cpu` or `cu128` before installing. The Linux AppImage remembers an override until you start it with `KTVIBES_TORCH=auto`.
+
+Allow about 8 GB on disk with NVIDIA. The installation uses about 6.5 GB, mostly for PyTorch with CUDA. The CPU build saves several GB. **Every build** downloads the vocal separation model (80 MB) and lyric alignment model (1.2 GB) on first use.
 
 **Desktop apps**
 
@@ -70,7 +77,7 @@ If you would rather not use a terminal, download the app for your computer from 
 
 - **64-bit Windows:** download `KTVibes-Setup-x64.exe` and run it. It installs for your user only, with no admin rights, to `%LOCALAPPDATA%\Programs\KTVibes`. Setup downloads its own Python, Node.js, FFmpeg and the packages, which takes several minutes and about the same disk as the script install. Songs are cached in the `cache` folder inside that directory. Open KTVibes from the Start menu; it starts the server and opens the TV page. The installer is not signed, so Windows SmartScreen may say it protected your PC. Choose **More info**, then **Run anyway**.
 - **Apple Silicon Mac (macOS 13+):** download `KTVibes-AppleSilicon.dmg`, open it, and drag KTVibes to Applications. The first launch downloads the runtime and packages and then opens the TV page. The app is not signed or notarized, so macOS blocks it at first. Control-click the app and choose **Open**. On macOS 15 and later, instead open **System Settings > Privacy & Security** and choose **Open Anyway**. Songs and the runtime live in `~/Library/Application Support/KTVibes`. Quit the app to stop the server.
-- **Linux (x86_64):** download `KTVibes-x86_64.AppImage`, make it executable with `chmod +x KTVibes-x86_64.AppImage`, and run it. The first start downloads the packages (several GB). A terminal window shows progress; close it or press Ctrl+C to stop KTVibes. It uses the ffmpeg and Node.js 22+ already on your computer, and downloads its own copies of any that are missing. Songs and the app's files live in `~/.local/share/KTVibes`.
+- **Linux (x86_64):** download `KTVibes-x86_64.AppImage`, make it executable with `chmod +x KTVibes-x86_64.AppImage`, and run it. The first start downloads the packages for your hardware. A terminal window shows progress; close it or press Ctrl+C to stop KTVibes. It uses the ffmpeg and Node.js 22+ already on your computer, and downloads its own copies of any that are missing. Songs and the app's files live in `~/.local/share/KTVibes`.
 
 Allow incoming connections if your firewall asks, so phones can reach the remote.
 

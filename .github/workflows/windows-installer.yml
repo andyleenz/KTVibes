@@ -94,6 +94,9 @@ jobs:
         shell: cmd
         run: |
           echo APP_DIR=%LOCALAPPDATA%\Programs\KTVibes>> "%GITHUB_ENV%"
+          rem Simulate an NVIDIA utility left on PATH after the GPU is removed.
+          copy "%SystemRoot%\System32\where.exe" "%RUNNER_TEMP%\nvidia-smi.exe"
+          set "PATH=%RUNNER_TEMP%;%PATH%"
           KTVibes-Setup-x64.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG="%RUNNER_TEMP%\inno.log"
 
       - name: Check the install
@@ -117,6 +120,9 @@ jobs:
             try { Invoke-WebRequest -UseBasicParsing -Uri 'http://127.0.0.1:8765/api/state' -TimeoutSec 5 | Out-Null; break }
             catch { if ((Get-Date) -gt $deadline) { throw 'KTVibes did not answer on port 8765 within 10 minutes.' }; Start-Sleep -Seconds 3 }
           }
+          # Verify the launcher also kept the CPU wheel. Windows CUDA wheels can bundle their own DLLs.
+          & (Join-Path $env:APP_DIR '.venv\Scripts\python.exe') -c "import torch; assert torch.version.cuda is None, torch.__version__"
+          if ($LASTEXITCODE -ne 0) { throw 'Expected CPU-only PyTorch after launch.' }
           $checks = @{ '/' = 'KTVibes Stage'; '/tv' = 'KTVibes Stage'; '/remote' = 'KTVibes Remote'; '/api/state' = '"upcoming"'; '/api/qr.svg' = '<svg' }
           foreach ($path in $checks.Keys) {
             $page = Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:8765$path" -TimeoutSec 30

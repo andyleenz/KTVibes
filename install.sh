@@ -21,19 +21,20 @@ if ! command -v uv >/dev/null; then
   export PATH="${UV_INSTALL_DIR:-${XDG_BIN_HOME:-$HOME/.local/bin}}:$HOME/.local/bin:$PATH"
 fi
 if [[ -d "$DIR/.git" ]]; then git -C "$DIR" pull --ff-only; else git clone https://github.com/andyleenz/KTVibes.git "$DIR"; fi
-# PyTorch with CUDA is several GB; only an NVIDIA GPU uses it. KTVIBES_TORCH=cpu or cu128 overrides; auto detects.
-torch="$(printf '%s' "${KTVIBES_TORCH:-auto}" | tr '[:upper:]' '[:lower:]')"
-case $torch in cpu | cu128 | auto) ;; *) echo "KTVIBES_TORCH must be cpu, cu128 or auto, not $KTVIBES_TORCH."; exit 1;; esac
-if [[ $torch == auto ]]; then
-  if [[ "$(uname)" == Darwin ]] || command -v nvidia-smi >/dev/null || [[ -e /proc/driver/nvidia/version ]]; then torch=cu128; else torch=cpu; fi
-fi
-groups="--no-dev"
-if [[ $torch == cpu ]]; then groups="--no-dev --no-group cu128 --group cpu"; echo "Installing the CPU build of PyTorch, without the CUDA libraries."; fi
-(cd "$DIR" && uv sync $groups)
+# Probe without syncing the project's default CUDA dependencies.
+torch=$(uv run --no-project --python 3.12 python -I "$DIR/ktvibes/torch_build.py")
+groups=(--no-dev)
+case $torch in
+  cpu) groups+=(--no-group cu128 --group cpu); echo "Installing CPU-only PyTorch (no NVIDIA downloads)." ;;
+  cu128) echo "Installing NVIDIA CUDA 12.8 PyTorch (several GB)." ;;
+  macos) echo "Installing native macOS PyTorch." ;;
+  *) echo "Unexpected PyTorch build: $torch"; exit 1 ;;
+esac
+(cd "$DIR" && uv sync "${groups[@]}")
 mkdir -p "$HOME/.local/bin"
 cat > "$HOME/.local/bin/ktvibes" <<LAUNCHER
 #!/usr/bin/env bash
-cd "$DIR" && exec uv run $groups ktvibes "\$@"
+cd "$DIR" && exec uv run ${groups[*]} ktvibes "\$@"
 LAUNCHER
 chmod +x "$HOME/.local/bin/ktvibes"
 echo
