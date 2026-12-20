@@ -4,6 +4,9 @@ Notable changes to KTVibes. To get the latest version, see [Updating](README.md#
 
 ## [Unreleased]
 
+### Fixed
+- The phone's lyrics viewer no longer jumps back to the previous line when a remote control changes or a TV progress update arrives late.
+
 ## [0.9.2] - 2026-12-09
 
 ### Changed

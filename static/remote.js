@@ -1,5 +1,5 @@
 import {classicRemote,toastParts,emptyNote,secondsLeft} from './classic-remote.js';
-import {$,el,connect,api,clock,throttle,prepLabel,prepStatus,livePosition,syncRanges,REDUCED,thumbnail} from './shared.js';
+import {$,el,connect,api,clock,throttle,prepLabel,prepStatus,syncPosition,livePosition,syncRanges,REDUCED,thumbnail} from './shared.js';
 import {openLyrics,lyricsState} from './remote-lyrics.js';
 const isClassic=()=>document.body.dataset.theme==='classic';
 let state,classicUi,libraryLoaded=false;
@@ -16,9 +16,10 @@ function toast(text,action,kind){
  if(action){$('toast-action').textContent=action.label;$('toast-action').onclick=()=>{$('toast').classList.remove('on');action.run();};}
  $('toast').classList.add('on');clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').classList.remove('on'),action?6000:2600);
 }
-const send=connect('remote',render,message=>toast(message,undefined,'err'));
+let previousReport;
+const send=connect('remote',render,message=>toast(message,undefined,'err'),()=>{previousReport=null;});
 function render(next){
- const before=state;state=next;state.received=Date.now()/1000;
+ const before=state;syncPosition(next,previousReport);state=previousReport=next;
  // The header pill reports the TV, since that decides whether anything can play; banners under it say what to do.
  // (Classic keeps its own wording in the pill and no banners.)
  const tv=state.player_connected;

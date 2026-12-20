@@ -42,5 +42,25 @@ export function newSongs(songs,now=Date.now()/1000){const week=songs.filter(s=>n
 export const GUIDE_BADGES={off:['–','Guide off'],latin:['Aa','Romanization'],jyutping:['粵','Jyutping'],hangul:['가','한글'],kana:['あ','Japanese kana']};
 // The wording for a song that isn't ready yet, shared by the TV and the remote.
 export function prepStatus(item){const {percent,text}=prepLabel(item);return percent==null||item.status==='error'?text:`${text} ${percent}%`;}
-// Where the TV is in the song now: its last report, run forward at the song's speed while playing.
-export function livePosition(s){const c=s.current;if(!c)return 0;const run=s.playing&&s.position>0?(Date.now()/1000-s.received)*(s.speed||1):0;return Math.min(s.position+run,c.duration||Infinity);}
+// The TV reports every two seconds. Other broadcasts repeat the last report, so keep
+// advancing from our estimate. A late report can catch up without rewinding the lyrics.
+export function syncPosition(s,previous,now=Date.now()/1000){
+ s.received=now;
+ s.anchor=s.floor=s.position;
+ // Allow a second of jitter, then stop predicting if the TV stalls.
+ s.limit=s.position+3*(s.speed||1);
+ if(!s.current||s.current.key!==previous?.current?.key||s.seek_id!==previous.seek_id)return;
+ s.floor=livePosition(previous,now);
+ if(s.position===previous.position){
+  s.anchor=predicted(previous,now);
+  s.limit=previous.limit;
+ }
+}
+function predicted(s,now){
+ const run=s.playing&&s.position>0?(now-s.received)*(s.speed||1):0;
+ return Math.min(s.limit,s.anchor+run);
+}
+export function livePosition(s,now=Date.now()/1000){
+ if(!s.current)return 0;
+ return Math.min(Math.max(s.floor,predicted(s,now)),s.current.duration||Infinity);
+}
