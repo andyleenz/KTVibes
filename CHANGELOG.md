@@ -4,6 +4,8 @@ Notable changes to KTVibes. To get the latest version, see [Updating](README.md#
 
 ## [Unreleased]
 
+## [0.9.3] - 2026-12-21
+
 ### Changed
 - New songs can be ready sooner. KTVibes looks up lyrics while separating vocals and times the words while the video downloads and the audio is checked for trailing silence.
 
@@ -166,7 +168,8 @@ Most of this release is the work of [Jeff Shih](https://github.com/JeffShih-wiwy
 
 First public release: YouTube search from a phone remote, AI vocal removal, synced lyrics with per-word timing, pronunciation guides (pinyin, jyutping, Korean romanization, romaji, Hangul), key and speed control, and one-line installers for Linux, macOS and Windows.
 
-[Unreleased]: https://github.com/andyleenz/KTVibes/compare/v0.9.2...HEAD
+[Unreleased]: https://github.com/andyleenz/KTVibes/compare/v0.9.3...HEAD
+[0.9.3]: https://github.com/andyleenz/KTVibes/compare/v0.9.2...v0.9.3
 [0.9.2]: https://github.com/andyleenz/KTVibes/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/andyleenz/KTVibes/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/andyleenz/KTVibes/compare/v0.6.2...v0.9.0
