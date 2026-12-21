@@ -1305,3 +1305,18 @@ class WhisperAlignTests(unittest.TestCase):
         lyrics.line_starts(out)
         self.assertEqual(out[1].get("over"), 0)
         self.assertEqual(out[3].get("over"), 2)
+
+    def test_echo_time_units_is_not_crushed_before_next_lead_line(self):
+        import numpy as np
+        from ktvibes import lyrics
+        lines = [
+            {"t": 106.14, "text": "But I love you", "units": [["But ", 107.25, 107.43], ["I ", 107.43, 107.63], ["love ", 107.63, 107.91], ["you", 107.91, 108.13]]},
+            {"t": 107.67, "text": "(I love you more more)"},
+            {"t": 107.99, "text": "I'm so sorry but I love you", "units": [["I'm ", 108.17, 108.23], ["so ", 108.23, 109.39], ["you", 110.83, 110.97]]},
+        ]
+        energy = np.ones(int(120 / 0.05), dtype=np.float32)
+        lyrics.time_units(lines, energy)
+        units = lines[1]["units"]
+        self.assertGreaterEqual(units[0][1], 107.83)
+        self.assertLessEqual(units[0][1], 108.13)
+        self.assertGreaterEqual(units[-1][2] - units[0][1], 1.5)
