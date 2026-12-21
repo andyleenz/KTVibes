@@ -31,9 +31,12 @@ async def lifespan(app):
     try:
         yield
     finally:
+        for ws in list(state.clients):
+            with suppress(Exception):
+                await ws.close(code=1001)
         task.cancel()
-        with suppress(asyncio.CancelledError):
-            await task
+        with suppress(asyncio.CancelledError, TimeoutError):
+            await asyncio.wait_for(task, timeout=2)
 
 def build() -> str:
     """Fingerprint of the files the pages load. A TV left open across an update reloads itself
@@ -421,4 +424,7 @@ def run():
         print(f"WARNING: {', '.join(missing)} not found on PATH. Songs can't be prepared until it is installed.\n"
               "If you just installed it, open a new terminal and run ktvibes again.", flush=True)
     print(f"TV: http://localhost:{PORT}\nPhone remote: {remote_url()}", flush=True)
-    uvicorn.run(app, host="0.0.0.0", port=PORT)
+    try:
+        uvicorn.run(app, host="0.0.0.0", port=PORT, timeout_graceful_shutdown=2)
+    except KeyboardInterrupt:
+        pass
