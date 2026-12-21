@@ -6,6 +6,7 @@ import tempfile
 import time
 import unittest
 import unittest.mock
+from unittest.mock import patch
 from ktvibes.lyrics import parse_lrc
 from ktvibes.youtube import is_music, parse_title
 from ktvibes.queue import State
@@ -1082,3 +1083,142 @@ class MusicEndTest(unittest.TestCase):
             self.stem(folder, 5, 4)
             (Path(folder) / "vocals.opus").write_bytes(b"not audio")
             self.assertIsNone(stems.song_end(Path(folder)))
+
+
+class WhisperAlignTests(unittest.TestCase):
+    def test_should_use_auto_matrix(self):
+        from types import SimpleNamespace
+        from ktvibes import whisper_align
+
+        def fake_torch(cuda_ok=True, mem=8 * 1024**3):
+            return SimpleNamespace(
+                cuda=SimpleNamespace(
+                    is_available=lambda: cuda_ok,
+                    get_device_properties=lambda _idx: SimpleNamespace(total_memory=mem),
+                )
+            )
+
+        with patch.object(whisper_align, "is_available", return_value=True):
+            with patch.dict("sys.modules", {"torch": fake_torch(True, 8 * 1024**3)}):
+                self.assertTrue(whisper_align.should_use_auto("cuda:0"))
+                self.assertFalse(whisper_align.should_use_auto("cpu"))
+                self.assertFalse(whisper_align.should_use_auto("mps"))
+                self.assertFalse(whisper_align.should_use_auto("xpu"))
+            with patch.dict("sys.modules", {"torch": fake_torch(True, 3 * 1024**3)}):
+                self.assertFalse(whisper_align.should_use_auto("cuda:0"))
+            with patch.dict("sys.modules", {"torch": fake_torch(False, 8 * 1024**3)}):
+                self.assertFalse(whisper_align.should_use_auto("cuda:0"))
+        with patch.object(whisper_align, "is_available", return_value=False):
+            with patch.dict("sys.modules", {"torch": fake_torch(True, 8 * 1024**3)}):
+                self.assertFalse(whisper_align.should_use_auto("cuda:0"))
+
+    def test_align_backend_env_overrides(self):
+        from ktvibes import align, whisper_align
+        with patch.object(whisper_align, "is_available", return_value=True), \
+             patch.object(whisper_align, "should_use_auto", return_value=False):
+            with patch.dict("os.environ", {"KTVIBES_ALIGNER": "mms"}, clear=False):
+                self.assertEqual(align.backend(), "mms")
+            with patch.dict("os.environ", {"KTVIBES_ALIGNER": "whisper"}, clear=False):
+                self.assertEqual(align.backend(), "whisper")
+            with patch.dict("os.environ", {"KTVIBES_ALIGNER": "auto"}, clear=False):
+                self.assertEqual(align.backend(), "mms")
+        with patch.object(whisper_align, "is_available", return_value=False):
+            with patch.dict("os.environ", {"KTVIBES_ALIGNER": "whisper"}, clear=False):
+                self.assertEqual(align.backend(), "mms")
+        with patch.object(whisper_align, "should_use_auto", return_value=True):
+            with patch.dict("os.environ", {"KTVIBES_ALIGNER": "auto"}, clear=False):
+                self.assertEqual(align.backend(), "whisper")
+
+    def test_model_cache_dir_priority(self):
+        from ktvibes import whisper_align
+        with patch.dict("os.environ", {"KTVIBES_WHISPER_CACHE": "X:/custom", "TORCH_HOME": "Y:/torch"}, clear=False):
+            self.assertEqual(whisper_align.model_cache_dir(), "X:/custom")
+        with patch.dict("os.environ", {"KTVIBES_WHISPER_CACHE": "", "TORCH_HOME": "Y:/torch"}, clear=False):
+            self.assertEqual(whisper_align.model_cache_dir(), str(Path("Y:/torch") / "whisper"))
+        with patch.dict("os.environ", {"KTVIBES_WHISPER_CACHE": "", "TORCH_HOME": ""}, clear=False):
+            self.assertEqual(whisper_align.model_cache_dir(), str(Path.home() / ".cache" / "whisper"))
+
+    def test_map_words_to_units_english_korean_mixed_cjk(self):
+        from ktvibes import whisper_align
+        # English
+        en = whisper_align.map_words_to_units(
+            "Baby, where is my husband",
+            [("Baby,", 3.45, 3.75, 0.9), (" where", 3.85, 4.55, 0.95), (" is", 4.55, 4.75, 0.95), (" my", 4.75, 4.95, 0.99), (" husband", 4.95, 5.45, 0.99)],
+        )
+        self.assertEqual("".join(u[0] for u in en), "Baby, where is my husband")
+        self.assertAlmostEqual(en[0][1], 3.40)
+        self.assertAlmostEqual(en[-1][2], 5.40)
+
+        # Korean multi-syllable word splits proportionally across characters.
+        ko = whisper_align.map_words_to_units("거짓말이야 몰랐어", [("거짓말이야", 10.05, 11.05, 0.8), (" 몰랐어", 11.05, 11.95, 0.9)])
+        self.assertEqual("".join(u[0] for u in ko), "거짓말이야 몰랐어")
+        self.assertEqual(len(ko), 8)
+        self.assertAlmostEqual(ko[0][1], 10.00)
+        self.assertAlmostEqual(ko[4][2], 11.00)
+        self.assertAlmostEqual(ko[7][2], 11.90)
+        for prev, curr in zip(ko, ko[1:]):
+            self.assertLessEqual(prev[1], prev[2])
+            self.assertLessEqual(prev[2], curr[1])
+
+        # Mixed Korean + English + punctuation
+        mix = whisper_align.map_words_to_units(
+            "I'm so sorry (거짓말)",
+            [("I'm", 1.05, 1.25, 0.9), (" so", 1.25, 1.45, 0.9), (" sorry", 1.45, 1.95, 0.9), (" (거짓말)", 2.05, 2.65, 0.8)],
+        )
+        self.assertEqual("".join(u[0] for u in mix), "I'm so sorry (거짓말)")
+        for prev, curr in zip(mix, mix[1:]):
+            self.assertLessEqual(prev[1], prev[2])
+            self.assertLessEqual(prev[2], curr[1])
+
+        # CJK
+        zh = whisper_align.map_words_to_units("你好世界", [("你好世界", 5.05, 5.85, 0.9)])
+        self.assertEqual("".join(u[0] for u in zh), "你好世界")
+        self.assertEqual(len(zh), 4)
+        self.assertAlmostEqual(zh[0][1], 5.00)
+        self.assertAlmostEqual(zh[-1][2], 5.80)
+
+    def test_clean_words_and_validate_segment(self):
+        from ktvibes import whisper_align
+        # Leading low-prob outlier separated by >2s snaps near next word.
+        cleaned = whisper_align._clean_words([("It", 7.02, 7.02, 0.0), (" starts", 18.70, 19.34, 0.95), (" with", 19.34, 19.96, 0.99)])
+        self.assertAlmostEqual(cleaned[0][1], 18.50)
+        self.assertAlmostEqual(cleaned[0][2], 18.70)
+        self.assertTrue(whisper_align._validate_segment(cleaned, 2.0))
+
+        # Trailing low-prob outlier snaps near previous word.
+        cleaned_tail = whisper_align._clean_words([("hi", 1.0, 1.5, 0.9), (" there", 1.5, 2.0, 0.9), (" end", 9.0, 9.0, 0.01)])
+        self.assertAlmostEqual(cleaned_tail[-1][1], 2.0)
+        self.assertAlmostEqual(cleaned_tail[-1][2], 2.2)
+
+        # Reject collapsed, low-prob, stretched, and gapped segments.
+        self.assertFalse(whisper_align._validate_segment([], 2.0))
+        self.assertFalse(whisper_align._validate_segment([("a", 5.0, 5.0, 0.9)], 2.0))
+        self.assertFalse(whisper_align._validate_segment([("a", 1.0, 2.0, 0.05)], 2.0))
+        self.assertFalse(whisper_align._validate_segment([("a", 1.0, 15.0, 0.9)], 2.0))
+        self.assertFalse(whisper_align._validate_segment([("a", 1.0, 2.0, 0.9), ("b", 7.0, 8.0, 0.9)], 10.0))
+
+    def test_trim_leading_silence(self):
+        import numpy as np
+        from ktvibes import whisper_align
+        rate = 16000
+        # 18 s silence + 5 s vocal -> trims to ~16.5 s (1.5 s margin)
+        long_intro = np.concatenate([np.zeros(18 * rate, dtype=np.float32), np.ones(5 * rate, dtype=np.float32) * 0.5])
+        trimmed, offset = whisper_align._trim_leading_silence(long_intro, rate)
+        self.assertAlmostEqual(offset, 16.5, delta=0.1)
+        self.assertAlmostEqual(len(trimmed) / rate, 6.5, delta=0.1)
+
+        # Singing right at start -> no trim
+        immediate = np.ones(5 * rate, dtype=np.float32) * 0.5
+        trimmed2, offset2 = whisper_align._trim_leading_silence(immediate, rate)
+        self.assertEqual(offset2, 0.0)
+        self.assertEqual(len(trimmed2), len(immediate))
+
+    def test_align_falls_back_to_mms_when_whisper_fails(self):
+        from ktvibes import align
+        lines = [{"t": 1.0, "text": "hello world"}]
+        with patch.object(align, "backend", return_value="whisper"), \
+             patch.object(align.whisper_align, "align", side_effect=RuntimeError("boom")), \
+             patch.object(align, "_align_mms", return_value={0}) as mms_mock:
+            out = align.align(lines, [0.0] * 100, 16000)
+        self.assertEqual(out, {0})
+        mms_mock.assert_called_once()
