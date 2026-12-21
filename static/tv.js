@@ -1,4 +1,4 @@
-import {$,el,connect,api,clock,throttle,prepLabel,syncRanges,REDUCED,thumbnail,newSongs,GUIDE_BADGES,prepStatus,shouldResyncVideo} from './shared.js';
+import {$,el,connect,api,clock,throttle,prepLabel,syncRanges,REDUCED,thumbnail,newSongs,GUIDE_BADGES,prepStatus,videoSyncAction} from './shared.js';
 const music=$('instrumental'),voice=$('vocals'),video=$('backdrop');
 video.muted=true;
 let breather=0,guide,state,lyrics=[],firstLine=-1,stemGain=1,currentKey=null,context,musicGain,voiceGain,shifter,enabled=false,activeLine=-1,starting=false,generation=0,lastReport=0,seekTo=null,serverSkew=0,buffering=false,videoStarting=false,lastVideoSync=0,lyricsPositioned=false,lastSeek=0,shownPair='',fitKey='';
@@ -353,7 +353,10 @@ function frame(now){
   if(state.current&&!waiting&&enabled&&state.playing)start();
   const videoOn=showVideo()&&!waiting&&!buffering&&!music.paused&&state.playing;
   if(videoOn){
-   if(video.readyState>=1&&shouldResyncVideo(video.currentTime,music.currentTime,video.seeking,now,lastVideoSync)){lastVideoSync=now;video.currentTime=music.currentTime;}
+   const baseSpeed=state?.speed??1;
+   const sync=videoSyncAction(video.currentTime,music.currentTime,video.readyState,video.seeking,now,lastVideoSync,baseSpeed);
+   if(sync.seek){lastVideoSync=now;video.currentTime=music.currentTime;}
+   if(Math.abs(video.playbackRate-sync.rate)>0.005)video.playbackRate=sync.rate;
    if(video.readyState>=2&&video.paused&&!video.ended&&!videoStarting&&!video.seeking){videoStarting=true;const token=generation;video.play().catch(()=>{if(token===generation)video.hidden=true;}).finally(()=>{if(token===generation)videoStarting=false;});}
   }else if(!video.paused)video.pause();
   if(state.current){

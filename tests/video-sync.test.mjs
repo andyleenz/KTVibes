@@ -3,21 +3,32 @@ import assert from 'node:assert/strict';
 
 globalThis.document={addEventListener(){}};
 globalThis.matchMedia=()=>({matches:false});
-const {shouldResyncVideo}=await import('../static/shared.js');
+const {videoSyncAction}=await import('../static/shared.js');
 
-test('never resyncs video while seeking even with large drift',()=>{
- assert.equal(shouldResyncVideo(10,30,true,2000,0),false);
+test('never seeks or changes rate while buffering or seeking even with large drift',()=>{
+ assert.deepEqual(videoSyncAction(10,18,2,false,5000,0,1),{seek:false,rate:1});
+ assert.deepEqual(videoSyncAction(10,18,0,false,5000,0,1.1),{seek:false,rate:1.1});
+ assert.deepEqual(videoSyncAction(10,18,4,true,5000,0,1),{seek:false,rate:1});
 });
 
-test('respects cooldown after the previous video seek/resync',()=>{
- assert.equal(shouldResyncVideo(10,15,false,1500,1000),false);
- assert.equal(shouldResyncVideo(10,15,false,1599,1000),false);
- assert.equal(shouldResyncVideo(10,15,false,1600,1000),true);
+test('uses smooth playbackRate nudge for moderate drift without seeking',()=>{
+ const behind=videoSyncAction(10,10.5,4,false,5000,0,1);
+ assert.equal(behind.seek,false);
+ assert.ok(Math.abs(behind.rate-1.06)<1e-9);
+ const ahead=videoSyncAction(10.5,10,4,false,5000,0,1);
+ assert.equal(ahead.seek,false);
+ assert.ok(Math.abs(ahead.rate-0.94)<1e-9);
 });
 
-test('ignores small drift within threshold and resyncs when exceeded',()=>{
- assert.equal(shouldResyncVideo(10,10.2,false,2000,0),false);
- assert.equal(shouldResyncVideo(10,10.35,false,2000,0),false);
- assert.equal(shouldResyncVideo(10,10.36,false,2000,0),true);
- assert.equal(shouldResyncVideo(10.5,10,false,2000,0),true);
+test('keeps exact baseSpeed within deadband',()=>{
+ assert.deepEqual(videoSyncAction(10,10.14,4,false,5000,0,1),{seek:false,rate:1});
+ assert.deepEqual(videoSyncAction(10.1,10,4,false,5000,0,1.25),{seek:false,rate:1.25});
+});
+
+test('hard-seeks only for large drift after 3s cooldown',()=>{
+ const cooling=videoSyncAction(10,14,4,false,2999,0,1);
+ assert.equal(cooling.seek,false);
+ assert.ok(Math.abs(cooling.rate-1.06)<1e-9);
+ assert.deepEqual(videoSyncAction(10,14,4,false,3000,0,1),{seek:true,rate:1});
+ assert.deepEqual(videoSyncAction(14,10,4,false,5000,1000,1),{seek:true,rate:1});
 });
