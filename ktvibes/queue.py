@@ -170,6 +170,7 @@ class State:
             if candidate and candidate["status"] == "ready":
                 self.upcoming.remove(candidate)
                 self.current = candidate
+                self.playing = True  # a paused song that was skipped must not leave the next song paused at 0:00
                 self.position = candidate.pop("resume", 0)
                 self.played[candidate["id"]] = time.time()
                 if len(self.played) > HISTORY:
