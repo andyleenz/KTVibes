@@ -134,8 +134,18 @@ def _local_drift(drifts: dict[int, float], index: int, limit: int = 5) -> float:
     return values[len(values) // 2]
 
 
-def _trim_leading_silence(audio_16k, rate: int = SAMPLE_RATE, margin: float = 1.5, hop: float = 0.05):
-    """Trim silent MV intros before feeding audio to Whisper, returning (trimmed, offset_seconds)."""
+def _trim_leading_silence(
+    audio_16k,
+    rate: int = SAMPLE_RATE,
+    margin: float = 1.5,
+    hop: float = 0.05,
+    first_lrc_t: float | None = None,
+):
+    """Trim silent MV intros before feeding audio to Whisper, returning (trimmed, offset_seconds).
+
+    When ``first_lrc_t`` sits on active singing separated from an earlier brief vocal (e.g. a spoken
+    MV intro) by >= 1.0 s of silence, anchor the trim to ``first_lrc_t`` instead.
+    """
     import numpy as np
     audio = np.asarray(audio_16k, dtype=np.float32)
     energy = lyrics.envelope(audio, rate, hop=hop)
@@ -151,7 +161,22 @@ def _trim_leading_silence(audio_16k, rate: int = SAMPLE_RATE, margin: float = 1.
     if not len(hits):
         return audio, 0.0
     first_vocal_s = int(hits[0]) * hop
-    offset_s = max(0.0, first_vocal_s - margin)
+    anchor_s = first_vocal_s
+    if first_lrc_t is not None and (first_lrc_t - first_vocal_s) >= 4.0:
+        gap_run = max(1, int(round(1.0 / hop)))
+        lo = int(round(first_vocal_s / hop))
+        hi = min(len(active), int(round(first_lrc_t / hop)))
+        has_gap = False
+        if hi - lo >= gap_run:
+            silent = (~active[lo:hi]).astype(np.int32)
+            sc = np.concatenate([[0], np.cumsum(silent)])
+            has_gap = bool(np.any((sc[gap_run:] - sc[:-gap_run]) >= gap_run))
+        a0 = max(0, int(round((first_lrc_t - 0.5) / hop)))
+        a1 = min(len(active), int(round((first_lrc_t + 2.0) / hop)))
+        lrc_active = a1 > a0 and float(active[a0:a1].mean()) >= 0.25
+        if has_gap and lrc_active:
+            anchor_s = first_lrc_t
+    offset_s = max(0.0, anchor_s - margin)
     if offset_s < 2.0:
         return audio, 0.0
     start_sample = min(len(audio), int(round(offset_s * rate)))
@@ -435,11 +460,10 @@ def align(lines: list[dict], samples, rate: int, progress=None) -> set[int]:
         if progress:
             progress(0.1)
 
-        trimmed, trim_s = _trim_leading_silence(audio_16k, SAMPLE_RATE)
+        first_lrc_t = lines[lead_indices[0]]["t"] if lead_indices else None
+        trimmed, trim_s = _trim_leading_silence(audio_16k, SAMPLE_RATE, first_lrc_t=first_lrc_t)
         aligned: set[int] = set()
         drifts: dict[int, float] = {}
-        accepted_words: dict[int, list[tuple[str, float, float, float]]] = {}
-        rejected: list[int] = []
 
         if lead_indices:
             text_block = "\n".join(lines[i]["text"] for i in lead_indices)
@@ -449,6 +473,7 @@ def align(lines: list[dict], samples, rate: int, progress=None) -> set[int]:
                 language=lang,
                 original_split=True,
                 token_step=100,
+                fast_mode=True,
                 verbose=None,
             )
             if len(result.segments) != len(lead_indices):
@@ -459,81 +484,15 @@ def align(lines: list[dict], samples, rate: int, progress=None) -> set[int]:
                 lrc_dur = max(0.5, lyrics.line_end(lines, index) - lines[index]["t"])
                 cw = _clean_words(result.segments[pos].words, trim_s)
                 if _validate_segment(cw, lrc_dur):
-                    accepted_words[index] = cw
                     lines[index]["units"] = map_words_to_units(lines[index]["text"], cw)
                     aligned.add(index)
                     drifts[index] = lines[index]["units"][0][1] - lines[index]["t"]
-                else:
-                    rejected.append(index)
 
         if progress:
-            progress(0.85)
+            progress(0.9)
 
-        # Retry rejected lead lines inside the gap left by their aligned neighbors.
-        for index in rejected:
-            prev_idx = max((k for k in accepted_words if k < index), default=None)
-            next_idx = min((k for k in accepted_words if k > index), default=None)
-            w0 = accepted_words[prev_idx][-1][2] if prev_idx is not None else trim_s
-            w1 = accepted_words[next_idx][0][1] if next_idx is not None else duration
-            gap = w1 - w0
-            if not (0.5 <= gap <= 25.0):
-                continue
-            s0 = max(0, int(round((w0 - 0.15) * SAMPLE_RATE)))
-            s1 = min(len(audio_16k), int(round((w1 + 0.15) * SAMPLE_RATE)))
-            if s1 - s0 < SAMPLE_RATE // 2:
-                continue
-            sl_audio = np.ascontiguousarray(audio_16k[s0:s1], dtype=np.float32)
-            sl_off = s0 / SAMPLE_RATE
-            try:
-                r2 = model.align(
-                    sl_audio,
-                    lines[index]["text"],
-                    language=lang,
-                    original_split=True,
-                    token_step=100,
-                    verbose=None,
-                )
-            except Exception:
-                continue
-            all_w = [w for seg in r2.segments for w in (seg.words or [])]
-            cw2 = _clean_words(all_w, sl_off)
-            lrc_dur = max(0.5, lyrics.line_end(lines, index) - lines[index]["t"])
-            if _validate_segment(cw2, lrc_dur):
-                accepted_words[index] = cw2
-                lines[index]["units"] = map_words_to_units(lines[index]["text"], cw2)
-                aligned.add(index)
-                drifts[index] = lines[index]["units"][0][1] - lines[index]["t"]
-
-        # Align backing-vocal (echo) lines independently in a tight window around shifted LRC time.
-        for index in echo_indices:
-            drift = _local_drift(drifts, index)
-            t0 = max(0.0, lines[index]["t"] + drift - 1.5)
-            t1 = min(duration, t0 + 10.0, max(lyrics.line_end(lines, index), lines[index]["t"] + 3.5) + drift + 1.5)
-            s0 = int(round(t0 * SAMPLE_RATE))
-            s1 = int(round(t1 * SAMPLE_RATE))
-            if s1 - s0 < SAMPLE_RATE // 2:
-                continue
-            sl_audio = np.ascontiguousarray(audio_16k[s0:s1], dtype=np.float32)
-            sl_off = s0 / SAMPLE_RATE
-            try:
-                r_echo = model.align(
-                    sl_audio,
-                    lines[index]["text"],
-                    language=lang,
-                    original_split=True,
-                    token_step=100,
-                    verbose=None,
-                )
-            except Exception:
-                continue
-            all_w = [w for seg in r_echo.segments for w in (seg.words or [])]
-            cw_echo = _clean_words(all_w, sl_off)
-            lrc_dur = max(0.5, lyrics.line_end(lines, index) - lines[index]["t"])
-            if _validate_segment(cw_echo, lrc_dur):
-                lines[index]["units"] = map_words_to_units(lines[index]["text"], cw_echo)
-                aligned.add(index)
-
-        # Keep remaining unaligned lines in sync with nearby aligned sections for lyrics.time_units().
+        # Keep remaining unaligned lines (and split/standalone echoes) synced with nearby aligned
+        # sections so lyrics.time_units() places them in <1 ms instead of extra 30 s Whisper calls.
         for index in range(len(lines)):
             if index in aligned or lines[index].get("exact"):
                 continue
@@ -549,11 +508,13 @@ def align(lines: list[dict], samples, rate: int, progress=None) -> set[int]:
                     next_t = lines[nxt]["units"][0][1]
                     break
             adjusted = lines[index]["t"] + drift
-            lines[index]["t"] = (
-                round(max(prev_t, min(next_t, adjusted)), 2)
-                if next_t >= prev_t
-                else round(max(prev_t, adjusted), 2)
-            )
+            if next_t > prev_t + 0.5 and lines[index].get("text"):
+                adjusted = max(prev_t, min(next_t - 0.5, adjusted))
+            elif next_t >= prev_t:
+                adjusted = max(prev_t, min(next_t, adjusted))
+            else:
+                adjusted = max(prev_t, adjusted)
+            lines[index]["t"] = round(adjusted, 2)
 
         if progress:
             progress(1.0)

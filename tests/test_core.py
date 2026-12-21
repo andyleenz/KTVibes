@@ -1213,6 +1213,23 @@ class WhisperAlignTests(unittest.TestCase):
         self.assertEqual(offset2, 0.0)
         self.assertEqual(len(trimmed2), len(immediate))
 
+    def test_trim_leading_silence_skips_spoken_mv_intro_only(self):
+        import numpy as np
+        from ktvibes import whisper_align
+        rate = 16000
+        # BIGBANG pattern: 3 s spoken intro at 31 s, silence 34..40.5 s, singing at 40.5 s.
+        audio = np.zeros(50 * rate, dtype=np.float32)
+        audio[31 * rate:34 * rate] = 0.5
+        audio[int(40.5 * rate):50 * rate] = 0.5
+        _, offset = whisper_align._trim_leading_silence(audio, rate, first_lrc_t=40.5)
+        self.assertAlmostEqual(offset, 39.0, delta=0.1)
+
+        # RAYE pattern: continuous singing from 3.4 s with slightly late LRC at 5.3 s -> must NOT trim.
+        raye = np.zeros(20 * rate, dtype=np.float32)
+        raye[int(3.4 * rate):20 * rate] = 0.5
+        _, offset_raye = whisper_align._trim_leading_silence(raye, rate, first_lrc_t=5.3)
+        self.assertEqual(offset_raye, 0.0)
+
     def test_align_falls_back_to_mms_when_whisper_fails(self):
         from ktvibes import align
         lines = [{"t": 1.0, "text": "hello world"}]
