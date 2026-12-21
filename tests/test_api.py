@@ -137,6 +137,53 @@ class APITests(unittest.TestCase):
         self.assertEqual(response.status_code, 409)
         self.assertTrue((Path(self.temp.name) / song['id']).is_dir())
 
+    def test_delete_notifies_tv_and_retries_locked_files(self):
+        import shutil
+        from unittest.mock import AsyncMock
+        video_id = 'ccccccccccc'
+        folder = Path(self.temp.name) / video_id
+        folder.mkdir()
+        (folder / 'video.mp4').touch()
+        self.main.state.played = {video_id: 1.0}
+        sent = []
+        player = Mock()
+        player.send_json = AsyncMock(side_effect=lambda msg: sent.append(msg))
+        self.main.state.player = player
+        self.main.state.clients = {player: 'tv'}
+        real_rmtree = shutil.rmtree
+        calls = [0]
+
+        def flaky_rmtree(path):
+            calls[0] += 1
+            if calls[0] < 3:
+                raise PermissionError('file in use')
+            real_rmtree(path)
+
+        with patch('ktvibes.main.shutil.rmtree', side_effect=flaky_rmtree), \
+             patch('ktvibes.main.asyncio.sleep', new=AsyncMock()):
+            response = self.client.delete(f'/api/songs/{video_id}')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(calls[0], 3)
+        self.assertIn({'type': 'deleted', 'id': video_id}, sent)
+        self.assertFalse(folder.exists())
+        self.assertEqual(self.main.state.played, {})
+        self.assertNotIn(video_id, self.main.deleting)
+
+    def test_delete_returns_409_when_file_stays_locked(self):
+        from unittest.mock import AsyncMock
+        video_id = 'ddddddddddd'
+        folder = Path(self.temp.name) / video_id
+        folder.mkdir()
+        (folder / 'video.mp4').touch()
+        self.main.state.played = {video_id: 1.0}
+        with patch('ktvibes.main.shutil.rmtree', side_effect=PermissionError('locked')), \
+             patch('ktvibes.main.asyncio.sleep', new=AsyncMock()):
+            response = self.client.delete(f'/api/songs/{video_id}')
+        self.assertEqual(response.status_code, 409)
+        self.assertTrue(folder.is_dir())
+        self.assertEqual(self.main.state.played, {video_id: 1.0})
+        self.assertNotIn(video_id, self.main.deleting)
+
     def test_ambient_lists_cached_videos(self):
         cache = Path(self.temp.name)
         for video_id in ('bbbbbbbbbbb', 'aaaaaaaaaaa', 'not-an-id'):

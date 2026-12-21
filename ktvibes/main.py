@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parent.parent
 CACHE = Path(os.environ.get("KTVIBES_CACHE", ROOT / "cache"))
 PORT = int(os.environ.get("KTVIBES_PORT", 8765))
 state = State()
+deleting: set[str] = set()
 
 @asynccontextmanager
 async def lifespan(app):
@@ -252,11 +253,25 @@ async def delete_song(video_id: str):
         raise HTTPException(404, "Song not found")
     if state.queued(video_id):
         raise HTTPException(409, "Remove it from the queue first")
-    state.played.pop(video_id, None)
-    if folder.is_symlink():
-        folder.unlink()
-    elif folder.is_dir():
-        await asyncio.to_thread(shutil.rmtree, folder)
+    deleting.add(video_id)
+    try:
+        # Release the TV's ambient <video> handle before deleting so Windows doesn't reject rmtree.
+        if state.player is not None:
+            await state.send(state.player, {"type": "deleted", "id": video_id})
+        if folder.is_symlink():
+            folder.unlink()
+        elif folder.is_dir():
+            for attempt in range(15):
+                try:
+                    await asyncio.to_thread(shutil.rmtree, folder)
+                    break
+                except OSError:
+                    if attempt == 14:
+                        raise HTTPException(409, "Song files are currently in use; try again in a moment.")
+                    await asyncio.sleep(0.1)
+        state.played.pop(video_id, None)
+    finally:
+        deleting.discard(video_id)
     await state.broadcast()
     return {"deleted": video_id}
 
@@ -278,7 +293,7 @@ async def enqueue_next(song: Song):
 @app.get("/media/{video_id}/{filename}")
 async def media(video_id: str, filename: str):
     """Stems are requested by name (vocals, no_vocals) and served in whichever format is cached."""
-    if not youtube.ID.fullmatch(video_id) or filename not in (*stems.NAMES, "video.mp4"):
+    if not youtube.ID.fullmatch(video_id) or video_id in deleting or filename not in (*stems.NAMES, "video.mp4"):
         raise HTTPException(404)
     folder = CACHE / video_id
     path = folder / filename if filename == "video.mp4" else stems.path(folder, filename)
