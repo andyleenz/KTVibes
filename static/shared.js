@@ -64,3 +64,8 @@ export function livePosition(s,now=Date.now()/1000){
  if(!s.current)return 0;
  return Math.min(Math.max(s.floor,predicted(s,now)),s.current.duration||Infinity);
 }
+// Avoid seek-flicker loops: never re-seek video while a seek is already in flight or inside cooldown.
+export function shouldResyncVideo(videoTime,audioTime,seeking,now,lastSync,threshold=0.35,cooldown=600){
+ if(seeking||now-lastSync<cooldown)return false;
+ return Math.abs(videoTime-audioTime)>threshold;
+}

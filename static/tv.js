@@ -1,7 +1,7 @@
-import {$,el,connect,api,clock,throttle,prepLabel,syncRanges,REDUCED,thumbnail,newSongs,GUIDE_BADGES,prepStatus} from './shared.js';
+import {$,el,connect,api,clock,throttle,prepLabel,syncRanges,REDUCED,thumbnail,newSongs,GUIDE_BADGES,prepStatus,shouldResyncVideo} from './shared.js';
 const music=$('instrumental'),voice=$('vocals'),video=$('backdrop');
 video.muted=true;
-let breather=0,guide,state,lyrics=[],firstLine=-1,stemGain=1,currentKey=null,context,musicGain,voiceGain,shifter,enabled=false,activeLine=-1,starting=false,generation=0,lastReport=0,seekTo=null,serverSkew=0,buffering=false,videoStarting=false,lyricsPositioned=false,lastSeek=0,shownPair='',fitKey='';
+let breather=0,guide,state,lyrics=[],firstLine=-1,stemGain=1,currentKey=null,context,musicGain,voiceGain,shifter,enabled=false,activeLine=-1,starting=false,generation=0,lastReport=0,seekTo=null,serverSkew=0,buffering=false,videoStarting=false,lastVideoSync=0,lyricsPositioned=false,lastSeek=0,shownPair='',fitKey='';
 const error=text=>$('tv-error').textContent=text;
 // This screen remembers its own display settings and restores them each time it (re)connects.
 const SETTINGS='ktvibes.tv-settings',SETTING_KEYS=['lyric_scale','vocal','guide','video_mode','lyric_mode'];let restoring=false;
@@ -81,7 +81,7 @@ function render(next){
  $('tv-bottom').hidden=!state.current;
  if((state.current?.key||null)!==currentKey){
   endScore();  // skipped: the score stays through the breather
-  generation++;music.pause();voice.pause();video.pause();starting=false;buffering=false;videoStarting=false;currentKey=state.current?.key||null;activeLine=-1;relayout();lastSeek=state.seek_id;$('lyrics').replaceChildren();$('lyrics').scrollTo({top:0,behavior:'instant'});error('');
+  generation++;music.pause();voice.pause();video.pause();starting=false;buffering=false;videoStarting=false;lastVideoSync=0;currentKey=state.current?.key||null;activeLine=-1;relayout();lastSeek=state.seek_id;$('lyrics').replaceChildren();$('lyrics').scrollTo({top:0,behavior:'instant'});error('');
   if(state.current){
    const item=state.current;
    video.hidden=!item.video;$('video-shade').hidden=!item.video;
@@ -99,7 +99,7 @@ function render(next){
  if(nextFit!==fitKey){fitKey=nextFit;relayout();}
  if(state.current&&state.seek_id!==lastSeek){
   lastSeek=state.seek_id;
-  if(music.readyState&&seekTo===null){music.currentTime=voice.currentTime=state.position;if(state.current.video&&video.readyState)video.currentTime=state.position;}else seekTo=state.position;
+  if(music.readyState&&seekTo===null){music.currentTime=voice.currentTime=state.position;if(state.current.video&&video.readyState){lastVideoSync=performance.now();video.currentTime=state.position;}}else seekTo=state.position;
   lyricsPositioned=false;
  }
  if(!state.playing){music.pause();voice.pause();video.pause();}
@@ -351,9 +351,10 @@ function frame(now){
   video.hidden=!showVideo()||!!waiting||!!video.error;
   $('video-shade').hidden=video.hidden;
   if(state.current&&!waiting&&enabled&&state.playing)start();
-  if(showVideo()&&!waiting&&!buffering&&!music.paused&&state.playing&&video.readyState>=3){
-   if(Math.abs(video.currentTime-music.currentTime)>0.12)video.currentTime=music.currentTime;
-   if(video.paused&&!video.ended&&!videoStarting){videoStarting=true;const token=generation;video.play().catch(()=>{if(token===generation)video.hidden=true;}).finally(()=>{if(token===generation)videoStarting=false;});}
+  const videoOn=showVideo()&&!waiting&&!buffering&&!music.paused&&state.playing;
+  if(videoOn){
+   if(video.readyState>=1&&shouldResyncVideo(video.currentTime,music.currentTime,video.seeking,now,lastVideoSync)){lastVideoSync=now;video.currentTime=music.currentTime;}
+   if(video.readyState>=2&&video.paused&&!video.ended&&!videoStarting&&!video.seeking){videoStarting=true;const token=generation;video.play().catch(()=>{if(token===generation)video.hidden=true;}).finally(()=>{if(token===generation)videoStarting=false;});}
   }else if(!video.paused)video.pause();
   if(state.current){
    if(!music.paused&&!voice.paused&&Math.abs(voice.currentTime-music.currentTime)>0.08)voice.currentTime=music.currentTime;
