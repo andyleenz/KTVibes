@@ -43,10 +43,10 @@ function tick(){
  let place=-1;for(let i=0;i<lines.length;i++){if(startOf(i)<=time)place=i;else break;}
  // A sung line stays lit through a pause until the next one starts; only an instrumental break (4s past its last
  // word) dims it, and once dimmed it stays dim.
- const gap=place>=0&&time>endOf(place)+4;
- if(shown!==`${place}${gap}`){
-  shown=`${place}${gap}`;
-  lineEls.forEach((p,i)=>{p.className=i===place&&!gap?'now':i<=place?'past':i===place+1?'next':'';});
+ const gap=place>=0&&time>endOf(place)+4,overlap=place>0&&time<endOf(place-1);
+ if(shown!==`${place}${gap}${overlap}`){
+  shown=`${place}${gap}${overlap}`;
+  lineEls.forEach((p,i)=>{p.className=(i===place&&!gap)||(overlap&&i===place-1)?'now':i<=place?'past':i===place+1?'next':'';});
   if(Date.now()>manual&&lineEls[place])setY(scroller.clientHeight*.3-lineEls[place].offsetTop);
  }
  // Words: sung, the one being sung (filled left to right), and the rest dimmed.
