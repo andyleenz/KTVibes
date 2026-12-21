@@ -4,10 +4,15 @@ LRCLIB gives line start times. Inside each line, torchaudio's multilingual MMS
 aligner finds where each romanized character or word is sung. Lines it cannot
 align confidently keep the vocal-energy estimate from lyrics.time_units.
 """
+import logging
+import os
 import re
 import threading
 import unicodedata
+from . import whisper_align
 from .lyrics import CJK, HANGUL, echo, japanese, line_end, romaji, romanize, split_units
+
+log = logging.getLogger(__name__)
 
 _bundle = _model = None
 _lock = threading.Lock()
@@ -44,8 +49,26 @@ def _load():
         _model = MMS_FA.get_model().to(device).eval()
     return _bundle, _model
 
+def backend() -> str:
+    """Select the forced-alignment backend: 'whisper' or 'mms'."""
+    choice = os.environ.get("KTVIBES_ALIGNER", "auto").strip().lower()
+    if choice == "mms":
+        return "mms"
+    if choice == "whisper":
+        if whisper_align.is_available():
+            return "whisper"
+        log.warning("KTVIBES_ALIGNER=whisper requested but stable-ts is not installed; falling back to MMS")
+        return "mms"
+    return "whisper" if whisper_align.should_use_auto() else "mms"
+
 def warm():
     """Load the model ahead of the first song, so its preparation doesn't wait on it."""
+    if backend() == "whisper":
+        try:
+            whisper_align.warm()
+            return
+        except Exception:
+            log.exception("Could not preload Whisper alignment model; falling back to MMS")
     with _lock:
         _load()
 
@@ -72,6 +95,15 @@ def runs(lines: list[dict], words: dict[int, list[str]], longest: float = 30) ->
 def align(lines: list[dict], samples, rate: int, pad: float = 0.4, progress=None) -> set[int]:
     """Time units for every line the aligner is confident about. Returns aligned line indexes.
     progress(fraction) is called after each run of lines."""
+    if backend() == "whisper":
+        try:
+            return whisper_align.align(lines, samples, rate, progress=progress)
+        except Exception:
+            log.warning("Whisper alignment failed; falling back to MMS", exc_info=True)
+    return _align_mms(lines, samples, rate, pad=pad, progress=progress)
+
+def _align_mms(lines: list[dict], samples, rate: int, pad: float = 0.4, progress=None) -> set[int]:
+    """Align lines using torchaudio's multilingual MMS forced aligner."""
     import torch
     import torchaudio.functional as F
     with _lock:
