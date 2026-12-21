@@ -1134,3 +1134,12 @@ class DeviceSelectionTests(unittest.TestCase):
                 self.assertEqual(device.select(), "mps")
             with patch.dict("sys.modules", {"torch": self._fake_torch()}):
                 self.assertEqual(device.select(), "cpu")
+
+    def test_align_bucket_length_rounds_up_to_fixed_buckets(self):
+        from ktvibes.align import _bucket_length
+        sr = 16000
+        self.assertEqual(_bucket_length(2 * sr, sr), 5 * sr)
+        self.assertEqual(_bucket_length(5 * sr, sr), 5 * sr)
+        self.assertEqual(_bucket_length(6 * sr, sr), 16 * sr)
+        self.assertEqual(_bucket_length(30 * sr, sr), 36 * sr)
+        self.assertEqual(_bucket_length(40 * sr, sr), 48 * sr)

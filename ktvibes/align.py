@@ -73,6 +73,42 @@ def runs(lines: list[dict], words: dict[int, list[str]], longest: float = 30) ->
         current.append(index)
     return groups + ([current] if current else [])
 
+# Fixed GPU bucket durations (seconds). Padding clips to a tiny set of fixed lengths with a
+# lengths mask prevents MIOpen/cuDNN from searching/recompiling Conv1d kernels on every unique
+# clip length (which otherwise makes per-line retries take 30-50+ s on AMD ROCm).
+GPU_BUCKETS = (5, 16, 36)
+
+def _bucket_length(samples: int, rate: int) -> int:
+    for seconds in GPU_BUCKETS:
+        if samples <= seconds * rate:
+            return seconds * rate
+    step = 16 * rate
+    return ((samples + step - 1) // step) * step
+
+def _emit(model, clip, rate: int, device):
+    """Run MMS_FA on `clip` and return the unpadded (frames, classes) emission tensor."""
+    import torch
+    n = clip.shape[0]
+    with torch.inference_mode():
+        if device.type == "cpu":
+            emission, _ = model(clip[None])
+            return emission[0]
+        target = _bucket_length(n, rate)
+        buf = torch.zeros(target, dtype=clip.dtype)
+        buf[:n] = clip
+        lengths = torch.tensor([n], device=device)
+        if device.type == "cuda":
+            with torch.amp.autocast("cuda", dtype=torch.float16):
+                emission, out_lengths = model(buf[None].to(device), lengths)
+            emission = emission.float()
+        else:
+            emission, out_lengths = model(buf[None].to(device), lengths)
+        valid = int(out_lengths[0].item()) if out_lengths is not None else emission.shape[1]
+        emission = emission[0, :valid]
+        if device.type != "cuda" or torch.version.hip:
+            emission = emission.cpu()  # forced_align has no MPS, XPU, or ROCm/HIP kernel
+        return emission
+
 def align(lines: list[dict], samples, rate: int, pad: float = 0.4, progress=None) -> set[int]:
     """Time units for every line the aligner is confident about. Returns aligned line indexes.
     progress(fraction) is called after each run of lines."""
@@ -101,15 +137,12 @@ def align(lines: list[dict], samples, rate: int, pad: float = 0.4, progress=None
             clip = audio[int(start * bundle.sample_rate): int(end * bundle.sample_rate)]
             if len(clip) < bundle.sample_rate // 2:
                 return
-            with torch.inference_mode():
-                emission, _ = model(clip[None].to(device))
-            if device.type != "cuda" or torch.version.hip:
-                emission = emission.cpu()  # forced_align has no MPS, XPU, or ROCm/HIP kernel
+            emission = _emit(model, clip, bundle.sample_rate, device)
             try:
-                spans = iter(aligner(emission[0], tokenizer([w for index in group for w in words[index]])))
+                spans = iter(aligner(emission, tokenizer([w for index in group for w in words[index]])))
             except Exception:
                 return  # Too many letters for the clip length.
-            seconds = clip.shape[0] / bundle.sample_rate / emission.shape[1]
+            seconds = clip.shape[0] / bundle.sample_rate / emission.shape[0]
             for index in group:
                 mine = [next(spans) for _ in words[index]]
                 # Mean token probability below MIN_SCORE means the aligner is guessing on this line.

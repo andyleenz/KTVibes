@@ -25,7 +25,8 @@ if (-not $env:TORCH_HOME -and (Test-Path $DesktopModels)) {
 Push-Location $RepoRoot
 try {
     & $VenvPython -c "import ktvibes; from ktvibes import device; print('Compute device:', device.describe(device.select()), flush=True)"
-    & (Join-Path $RepoRoot ".venv\Scripts\ktvibes.exe") @args
+    # Run python.exe directly (avoiding the ktvibes.exe shim wrapper so Ctrl+C reaches uvicorn cleanly).
+    & $VenvPython -c "import sys; from ktvibes.main import run; sys.argv = ['ktvibes', *sys.argv[1:]]; run()" @args
 }
 finally {
     Pop-Location
