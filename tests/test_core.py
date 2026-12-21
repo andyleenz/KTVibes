@@ -1222,3 +1222,69 @@ class WhisperAlignTests(unittest.TestCase):
             out = align.align(lines, [0.0] * 100, 16000)
         self.assertEqual(out, {0})
         mms_mock.assert_called_once()
+
+    def test_redistribute_collapsed_words(self):
+        from ktvibes import whisper_align
+        # BIGBANG [7] pattern: "수" holds 1.78 s while "없다고" collapses to 0.00 s.
+        bb = whisper_align._clean_words([("어쩔", 62.40, 62.82, 1.0), (" 수", 62.82, 64.60, 0.9), (" 없다고", 64.60, 64.60, 0.5)])
+        self.assertAlmostEqual(bb[1][1], 62.82)
+        self.assertAlmostEqual(bb[2][2], 64.60)
+        self.assertGreater(bb[1][2] - bb[1][1], 0.3)
+        self.assertGreater(bb[2][2] - bb[2][1], 1.0)
+        for a, b in zip(bb, bb[1:]):
+            self.assertLessEqual(a[2], b[1] + 1e-9)
+
+        # In The End [31] pattern: "Things" collapses to 0.00 s before "aren't" (0.66 s).
+        lp = whisper_align._clean_words([("Things", 93.50, 93.50, 0.83), (" aren't", 93.50, 94.16, 0.97), (" the", 94.16, 94.28, 0.97)])
+        self.assertAlmostEqual(lp[0][1], 93.50)
+        self.assertAlmostEqual(lp[1][2], 94.16)
+        self.assertGreater(lp[0][2] - lp[0][1], 0.15)
+        self.assertGreater(lp[1][2] - lp[1][1], 0.3)
+        for a, b in zip(lp, lp[1:]):
+            self.assertLessEqual(a[2], b[1] + 1e-9)
+
+        # BIGBANG [20] pattern: "(I" holds 1.98 s, "love" and "you" collapse to 0.00 s, "more" holds 2.00 s.
+        br = whisper_align._clean_words([("(I", 108.14, 110.12, 0.01), (" love", 110.12, 110.12, 0.65), (" you", 110.12, 110.12, 0.99), (" more", 110.12, 112.12, 0.13)])
+        self.assertAlmostEqual(br[0][1], 108.14)
+        self.assertAlmostEqual(br[-1][2], 112.12)
+        for w in br:
+            self.assertGreater(w[2] - w[1], 0.2)
+        for a, b in zip(br, br[1:]):
+            self.assertLessEqual(a[2], b[1] + 1e-9)
+
+    def test_split_echoes_splits_trailing_multiword_and_hangul_brackets_only(self):
+        from ktvibes import lyrics
+        lines = [
+            {"t": 10.0, "text": "But I love you (I love you more more)"},
+            {"t": 12.0, "text": "빌어 제발 잊게 해달라고 (거짓말이야)"},
+            {"t": 15.0, "text": "Yeah, love is pain (dedicated)"},
+            {"t": 17.0, "text": "I'm so sorry (sorry)"},
+            {"t": 19.0, "text": "Diamond (yes), diamond (yes), ohhh"},
+            {"t": 21.0, "text": "(Oooh yeah)"},
+            {"t": 23.0, "text": "Exact line (do not split)", "exact": True},
+        ]
+        out = lyrics.split_echoes(lines)
+        self.assertEqual(
+            [l["text"] for l in out],
+            [
+                "But I love you",
+                "(I love you more more)",
+                "빌어 제발 잊게 해달라고",
+                "(거짓말이야)",
+                "Yeah, love is pain (dedicated)",
+                "I'm so sorry (sorry)",
+                "Diamond (yes), diamond (yes), ohhh",
+                "(Oooh yeah)",
+                "Exact line (do not split)",
+            ],
+        )
+        self.assertTrue(lyrics.echo(out[1]))
+        self.assertTrue(lyrics.echo(out[3]))
+        self.assertGreater(out[1]["t"], 10.0)
+        self.assertLess(out[1]["t"], 12.0)
+        self.assertGreater(out[3]["t"], 12.0)
+        self.assertLess(out[3]["t"], 15.0)
+        # line_starts() attaches split echoes to their lead lines via `over`.
+        lyrics.line_starts(out)
+        self.assertEqual(out[1].get("over"), 0)
+        self.assertEqual(out[3].get("over"), 2)

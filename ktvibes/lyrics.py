@@ -384,10 +384,38 @@ def shift_lines(lines: list[dict], shift: float) -> list[dict]:
     return lines
 
 ECHO = re.compile(r"^\s*[(（][^()（）]*[)）]\s*$")
+TRAILING_ECHO = re.compile(r"^(.*\S)\s*([(（][^()（）]+[)）])\s*$")
 
 def echo(line: dict) -> bool:
     """A line wholly in brackets is a backing vocal ("(Caught in the undertow)"), often sung over the lead line."""
     return bool(ECHO.match(line.get("text") or ""))
+
+def split_echoes(lines: list[dict]) -> list[dict]:
+    """Split a trailing multi-word or 3+ CJK/Hangul parenthesized backing vocal into its own echo line."""
+    out: list[dict] = []
+    for index, line in enumerate(lines):
+        text = line.get("text") or ""
+        if not text or line.get("exact") or echo(line):
+            out.append(line)
+            continue
+        match = TRAILING_ECHO.match(text)
+        if not match:
+            out.append(line)
+            continue
+        lead, bracket = match.group(1).strip(), match.group(2).strip()
+        inner = bracket[1:-1].strip()
+        has_lead = bool(re.search(rf"[A-Za-z0-9{CJK}]", lead))
+        is_substantive = len(inner.split()) >= 2 or len(re.findall(rf"[{CJK}]", inner)) >= 3
+        if not has_lead or not is_substantive:
+            out.append(line)
+            continue
+        lead_w = sum(weight(u) for u in split_units(lead)) or 1
+        inner_w = sum(weight(u) for u in split_units(inner)) or 1
+        end_t = line_end(lines, index)
+        echo_t = round(line["t"] + max(0.0, end_t - line["t"]) * (lead_w / (lead_w + inner_w)), 2)
+        out.append({**line, "text": lead})
+        out.append({"t": echo_t, "text": bracket})
+    return out
 
 def line_end(lines: list[dict], index: int, longest: float = 15) -> float:
     """Where a line's singing must end: the next lead line's stamp. A backing-vocal line overlaps the lead,

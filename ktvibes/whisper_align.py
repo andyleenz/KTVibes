@@ -158,8 +158,58 @@ def _trim_leading_silence(audio_16k, rate: int = SAMPLE_RATE, margin: float = 1.
     return np.ascontiguousarray(audio[start_sample:], dtype=np.float32), round(start_sample / rate, 3)
 
 
+def _word_weight(text: str) -> int:
+    return max(1, sum(lyrics.weight(u) for u in lyrics.split_units(text)))
+
+
+def _redistribute_collapsed(words: list[tuple[str, float, float, float]]) -> list[tuple[str, float, float, float]]:
+    """Split time from adjacent donor words across collapsed (<0.04 s) word runs."""
+    out = list(words)
+    n = len(out)
+    if n < 2:
+        return out
+    i = 0
+    while i < n:
+        if (out[i][2] - out[i][1]) >= 0.04:
+            i += 1
+            continue
+        j = i
+        while j + 1 < n and (out[j + 1][2] - out[j + 1][1]) < 0.04:
+            j += 1
+        left_ok = i > 0 and (out[i][1] - out[i - 1][2]) <= 0.05 and (out[i - 1][2] - out[i - 1][1]) >= 0.04
+        right_ok = j + 1 < n and (out[j + 1][1] - out[j][2]) <= 0.05 and (out[j + 1][2] - out[j + 1][1]) >= 0.04
+        if not left_ok and not right_ok:
+            i = j + 1
+            continue
+        left_dur = (out[i - 1][2] - out[i - 1][1]) if left_ok else -1.0
+        right_dur = (out[j + 1][2] - out[j + 1][1]) if right_ok else -1.0
+        if left_ok and right_ok:
+            if (left_dur >= 0.25) != (right_dur >= 0.25):
+                use_left = left_dur >= 0.25
+            else:
+                use_left = left_dur >= right_dur
+        else:
+            use_left = left_ok
+        lo, hi = (i - 1, j) if use_left else (i, j + 1)
+        c_start, c_end = out[lo][1], out[hi][2]
+        span = c_end - c_start
+        if span > 0:
+            weights = [_word_weight(out[k][0]) for k in range(lo, hi + 1)]
+            total_w = sum(weights)
+            acc = 0.0
+            for offset, w in enumerate(weights):
+                k = lo + offset
+                a = c_start + span * (acc / total_w)
+                acc += w
+                b = c_start + span * (acc / total_w)
+                out[k] = (out[k][0], a, max(a, b), out[k][3])
+        i = hi + 1
+    return out
+
+
 def _clean_words(words, offset_s: float = 0.0) -> list[tuple[str, float, float, float]]:
-    """Normalize word objects/tuples, drop non-finite entries, and snap isolated low-prob edge outliers."""
+    """Normalize word objects/tuples, drop non-finite entries, snap isolated low-prob edge outliers,
+    and redistribute collapsed (<0.04 s) word runs across adjacent donor words."""
     out: list[tuple[str, float, float, float]] = []
     for w in words or []:
         if isinstance(w, tuple):
@@ -184,7 +234,7 @@ def _clean_words(words, offset_s: float = 0.0) -> list[tuple[str, float, float, 
         _, _, ep, _ = out[-2]
         if pl < 0.05 and (sl - ep) > 2.0:
             out[-1] = (wl, ep, ep + 0.2, pl)
-    return out
+    return _redistribute_collapsed(out)
 
 
 def _validate_segment(words: list[tuple[str, float, float, float]], lrc_dur: float) -> bool:
@@ -458,7 +508,7 @@ def align(lines: list[dict], samples, rate: int, progress=None) -> set[int]:
         for index in echo_indices:
             drift = _local_drift(drifts, index)
             t0 = max(0.0, lines[index]["t"] + drift - 1.5)
-            t1 = min(duration, lyrics.line_end(lines, index) + drift + 1.5)
+            t1 = min(duration, t0 + 10.0, max(lyrics.line_end(lines, index), lines[index]["t"] + 3.5) + drift + 1.5)
             s0 = int(round(t0 * SAMPLE_RATE))
             s1 = int(round(t1 * SAMPLE_RATE))
             if s1 - s0 < SAMPLE_RATE // 2:
