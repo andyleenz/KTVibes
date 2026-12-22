@@ -384,10 +384,38 @@ def shift_lines(lines: list[dict], shift: float) -> list[dict]:
     return lines
 
 ECHO = re.compile(r"^\s*[(（][^()（）]*[)）]\s*$")
+TRAILING_ECHO = re.compile(r"^(.*\S)\s*([(（][^()（）]+[)）])\s*$")
 
 def echo(line: dict) -> bool:
     """A line wholly in brackets is a backing vocal ("(Caught in the undertow)"), often sung over the lead line."""
     return bool(ECHO.match(line.get("text") or ""))
+
+def split_echoes(lines: list[dict]) -> list[dict]:
+    """Split a trailing multi-word or 3+ CJK/Hangul parenthesized backing vocal into its own echo line."""
+    out: list[dict] = []
+    for index, line in enumerate(lines):
+        text = line.get("text") or ""
+        if not text or line.get("exact") or echo(line):
+            out.append(line)
+            continue
+        match = TRAILING_ECHO.match(text)
+        if not match:
+            out.append(line)
+            continue
+        lead, bracket = match.group(1).strip(), match.group(2).strip()
+        inner = bracket[1:-1].strip()
+        has_lead = bool(re.search(rf"[A-Za-z0-9{CJK}]", lead))
+        is_substantive = len(inner.split()) >= 2 or len(re.findall(rf"[{CJK}]", inner)) >= 3
+        if not has_lead or not is_substantive:
+            out.append(line)
+            continue
+        lead_w = sum(weight(u) for u in split_units(lead)) or 1
+        inner_w = sum(weight(u) for u in split_units(inner)) or 1
+        end_t = line_end(lines, index)
+        echo_t = round(line["t"] + max(0.0, end_t - line["t"]) * (lead_w / (lead_w + inner_w)), 2)
+        out.append({**line, "text": lead})
+        out.append({"t": echo_t, "text": bracket})
+    return out
 
 def line_end(lines: list[dict], index: int, longest: float = 15) -> float:
     """Where a line's singing must end: the next lead line's stamp. A backing-vocal line overlaps the lead,
@@ -435,11 +463,24 @@ def time_units(lines: list[dict], energy, hop: float = 0.05) -> list[dict]:
         if line.get("units") or not line["text"]:
             continue
         units = split_units(line["text"])
-        # Energy can't tell a backing vocal from the lead, so this estimate stops at any next line.
-        end = min(lines[index + 1]["t"] if index + 1 < len(lines) else line["t"] + 8, line["t"] + 15)
-        # LRC stamps often come before the previous line is finished: start after its last aligned word.
-        previous = lines[index - 1].get("units") if index and not echo(line) else None
-        start = min(max(line["t"], previous[-1][2] if previous else 0), end - 0.5) if end - line["t"] > 0.5 else line["t"]
+        backing = echo(line)
+        if index + 1 < len(lines):
+            next_line = lines[index + 1]
+            next_units = next_line.get("units")
+            next_boundary = max(next_line["t"], next_units[0][1]) if next_units else next_line["t"]
+        else:
+            next_boundary = line["t"] + 8
+        if backing:
+            prev = lines[index - 1].get("units") if index else None
+            start = round(max(line["t"], prev[-1][2] - 0.3), 2) if prev else line["t"]
+            natural = min(4.5, max(1.8, sum(weight(u) for u in units) * 0.35))
+            audio_end = len(energy) * hop if len(energy) else start + natural
+            end = min(audio_end, max(next_boundary, start + natural), start + 15)
+        else:
+            end = min(next_boundary, line["t"] + 15)
+            # LRC stamps often come before the previous line is finished: start after its last aligned word.
+            previous = lines[index - 1].get("units") if index else None
+            start = min(max(line["t"], previous[-1][2] if previous else 0), end - 0.5) if end - line["t"] > 0.5 else line["t"]
         window = energy[int(start / hop): max(int(start / hop) + 1, int(end / hop))]
         active = window > max(floor, float(np.percentile(window, 90)) * 0.25) if len(window) else window
         if active.sum() < 4:

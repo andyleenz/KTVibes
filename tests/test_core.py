@@ -6,6 +6,7 @@ import tempfile
 import time
 import unittest
 import unittest.mock
+from unittest.mock import patch
 from ktvibes.lyrics import parse_lrc
 from ktvibes.youtube import is_music, parse_title
 from ktvibes.queue import State
@@ -1082,3 +1083,240 @@ class MusicEndTest(unittest.TestCase):
             self.stem(folder, 5, 4)
             (Path(folder) / "vocals.opus").write_bytes(b"not audio")
             self.assertIsNone(stems.song_end(Path(folder)))
+
+
+class WhisperAlignTests(unittest.TestCase):
+    def test_should_use_auto_matrix(self):
+        from types import SimpleNamespace
+        from ktvibes import whisper_align
+
+        def fake_torch(cuda_ok=True, mem=8 * 1024**3):
+            return SimpleNamespace(
+                cuda=SimpleNamespace(
+                    is_available=lambda: cuda_ok,
+                    get_device_properties=lambda _idx: SimpleNamespace(total_memory=mem),
+                )
+            )
+
+        with patch.object(whisper_align, "is_available", return_value=True):
+            with patch.dict("sys.modules", {"torch": fake_torch(True, 8 * 1024**3)}):
+                self.assertTrue(whisper_align.should_use_auto("cuda:0"))
+                self.assertFalse(whisper_align.should_use_auto("cpu"))
+                self.assertFalse(whisper_align.should_use_auto("mps"))
+                self.assertFalse(whisper_align.should_use_auto("xpu"))
+            with patch.dict("sys.modules", {"torch": fake_torch(True, 3 * 1024**3)}):
+                self.assertFalse(whisper_align.should_use_auto("cuda:0"))
+            with patch.dict("sys.modules", {"torch": fake_torch(False, 8 * 1024**3)}):
+                self.assertFalse(whisper_align.should_use_auto("cuda:0"))
+        with patch.object(whisper_align, "is_available", return_value=False):
+            with patch.dict("sys.modules", {"torch": fake_torch(True, 8 * 1024**3)}):
+                self.assertFalse(whisper_align.should_use_auto("cuda:0"))
+
+    def test_align_backend_env_overrides(self):
+        from ktvibes import align, whisper_align
+        with patch.object(whisper_align, "is_available", return_value=True), \
+             patch.object(whisper_align, "should_use_auto", return_value=False):
+            with patch.dict("os.environ", {"KTVIBES_ALIGNER": "mms"}, clear=False):
+                self.assertEqual(align.backend(), "mms")
+            with patch.dict("os.environ", {"KTVIBES_ALIGNER": "whisper"}, clear=False):
+                self.assertEqual(align.backend(), "whisper")
+            with patch.dict("os.environ", {"KTVIBES_ALIGNER": "auto"}, clear=False):
+                self.assertEqual(align.backend(), "mms")
+        with patch.object(whisper_align, "is_available", return_value=False):
+            with patch.dict("os.environ", {"KTVIBES_ALIGNER": "whisper"}, clear=False):
+                self.assertEqual(align.backend(), "mms")
+        with patch.object(whisper_align, "should_use_auto", return_value=True):
+            with patch.dict("os.environ", {"KTVIBES_ALIGNER": "auto"}, clear=False):
+                self.assertEqual(align.backend(), "whisper")
+
+    def test_model_cache_dir_priority(self):
+        from ktvibes import whisper_align
+        with patch.dict("os.environ", {"KTVIBES_WHISPER_CACHE": "X:/custom", "TORCH_HOME": "Y:/torch"}, clear=False):
+            self.assertEqual(whisper_align.model_cache_dir(), "X:/custom")
+        with patch.dict("os.environ", {"KTVIBES_WHISPER_CACHE": "", "TORCH_HOME": "Y:/torch"}, clear=False):
+            self.assertEqual(whisper_align.model_cache_dir(), str(Path("Y:/torch") / "whisper"))
+        with patch.dict("os.environ", {"KTVIBES_WHISPER_CACHE": "", "TORCH_HOME": ""}, clear=False):
+            self.assertEqual(whisper_align.model_cache_dir(), str(Path.home() / ".cache" / "whisper"))
+
+    def test_map_words_to_units_english_korean_mixed_cjk(self):
+        from ktvibes import whisper_align
+        # English
+        en = whisper_align.map_words_to_units(
+            "Baby, where is my husband",
+            [("Baby,", 3.45, 3.75, 0.9), (" where", 3.85, 4.55, 0.95), (" is", 4.55, 4.75, 0.95), (" my", 4.75, 4.95, 0.99), (" husband", 4.95, 5.45, 0.99)],
+        )
+        self.assertEqual("".join(u[0] for u in en), "Baby, where is my husband")
+        self.assertAlmostEqual(en[0][1], 3.40)
+        self.assertAlmostEqual(en[-1][2], 5.40)
+
+        # Korean multi-syllable word splits proportionally across characters.
+        ko = whisper_align.map_words_to_units("거짓말이야 몰랐어", [("거짓말이야", 10.05, 11.05, 0.8), (" 몰랐어", 11.05, 11.95, 0.9)])
+        self.assertEqual("".join(u[0] for u in ko), "거짓말이야 몰랐어")
+        self.assertEqual(len(ko), 8)
+        self.assertAlmostEqual(ko[0][1], 10.00)
+        self.assertAlmostEqual(ko[4][2], 11.00)
+        self.assertAlmostEqual(ko[7][2], 11.90)
+        for prev, curr in zip(ko, ko[1:]):
+            self.assertLessEqual(prev[1], prev[2])
+            self.assertLessEqual(prev[2], curr[1])
+
+        # Mixed Korean + English + punctuation
+        mix = whisper_align.map_words_to_units(
+            "I'm so sorry (거짓말)",
+            [("I'm", 1.05, 1.25, 0.9), (" so", 1.25, 1.45, 0.9), (" sorry", 1.45, 1.95, 0.9), (" (거짓말)", 2.05, 2.65, 0.8)],
+        )
+        self.assertEqual("".join(u[0] for u in mix), "I'm so sorry (거짓말)")
+        for prev, curr in zip(mix, mix[1:]):
+            self.assertLessEqual(prev[1], prev[2])
+            self.assertLessEqual(prev[2], curr[1])
+
+        # CJK
+        zh = whisper_align.map_words_to_units("你好世界", [("你好世界", 5.05, 5.85, 0.9)])
+        self.assertEqual("".join(u[0] for u in zh), "你好世界")
+        self.assertEqual(len(zh), 4)
+        self.assertAlmostEqual(zh[0][1], 5.00)
+        self.assertAlmostEqual(zh[-1][2], 5.80)
+
+    def test_clean_words_and_validate_segment(self):
+        from ktvibes import whisper_align
+        # Leading low-prob outlier separated by >2s snaps near next word.
+        cleaned = whisper_align._clean_words([("It", 7.02, 7.02, 0.0), (" starts", 18.70, 19.34, 0.95), (" with", 19.34, 19.96, 0.99)])
+        self.assertAlmostEqual(cleaned[0][1], 18.50)
+        self.assertAlmostEqual(cleaned[0][2], 18.70)
+        self.assertTrue(whisper_align._validate_segment(cleaned, 2.0))
+
+        # Trailing low-prob outlier snaps near previous word.
+        cleaned_tail = whisper_align._clean_words([("hi", 1.0, 1.5, 0.9), (" there", 1.5, 2.0, 0.9), (" end", 9.0, 9.0, 0.01)])
+        self.assertAlmostEqual(cleaned_tail[-1][1], 2.0)
+        self.assertAlmostEqual(cleaned_tail[-1][2], 2.2)
+
+        # Reject collapsed, low-prob, stretched, and gapped segments.
+        self.assertFalse(whisper_align._validate_segment([], 2.0))
+        self.assertFalse(whisper_align._validate_segment([("a", 5.0, 5.0, 0.9)], 2.0))
+        self.assertFalse(whisper_align._validate_segment([("a", 1.0, 2.0, 0.05)], 2.0))
+        self.assertFalse(whisper_align._validate_segment([("a", 1.0, 15.0, 0.9)], 2.0))
+        self.assertFalse(whisper_align._validate_segment([("a", 1.0, 2.0, 0.9), ("b", 7.0, 8.0, 0.9)], 10.0))
+
+    def test_trim_leading_silence(self):
+        import numpy as np
+        from ktvibes import whisper_align
+        rate = 16000
+        # 18 s silence + 5 s vocal -> trims to ~16.5 s (1.5 s margin)
+        long_intro = np.concatenate([np.zeros(18 * rate, dtype=np.float32), np.ones(5 * rate, dtype=np.float32) * 0.5])
+        trimmed, offset = whisper_align._trim_leading_silence(long_intro, rate)
+        self.assertAlmostEqual(offset, 16.5, delta=0.1)
+        self.assertAlmostEqual(len(trimmed) / rate, 6.5, delta=0.1)
+
+        # Singing right at start -> no trim
+        immediate = np.ones(5 * rate, dtype=np.float32) * 0.5
+        trimmed2, offset2 = whisper_align._trim_leading_silence(immediate, rate)
+        self.assertEqual(offset2, 0.0)
+        self.assertEqual(len(trimmed2), len(immediate))
+
+    def test_trim_leading_silence_skips_spoken_mv_intro_only(self):
+        import numpy as np
+        from ktvibes import whisper_align
+        rate = 16000
+        # BIGBANG pattern: 3 s spoken intro at 31 s, silence 34..40.5 s, singing at 40.5 s.
+        audio = np.zeros(50 * rate, dtype=np.float32)
+        audio[31 * rate:34 * rate] = 0.5
+        audio[int(40.5 * rate):50 * rate] = 0.5
+        _, offset = whisper_align._trim_leading_silence(audio, rate, first_lrc_t=40.5)
+        self.assertAlmostEqual(offset, 39.0, delta=0.1)
+
+        # RAYE pattern: continuous singing from 3.4 s with slightly late LRC at 5.3 s -> must NOT trim.
+        raye = np.zeros(20 * rate, dtype=np.float32)
+        raye[int(3.4 * rate):20 * rate] = 0.5
+        _, offset_raye = whisper_align._trim_leading_silence(raye, rate, first_lrc_t=5.3)
+        self.assertEqual(offset_raye, 0.0)
+
+    def test_align_falls_back_to_mms_when_whisper_fails(self):
+        from ktvibes import align
+        lines = [{"t": 1.0, "text": "hello world"}]
+        with patch.object(align, "backend", return_value="whisper"), \
+             patch.object(align.whisper_align, "align", side_effect=RuntimeError("boom")), \
+             patch.object(align, "_align_mms", return_value={0}) as mms_mock:
+            out = align.align(lines, [0.0] * 100, 16000)
+        self.assertEqual(out, {0})
+        mms_mock.assert_called_once()
+
+    def test_redistribute_collapsed_words(self):
+        from ktvibes import whisper_align
+        # BIGBANG [7] pattern: "수" holds 1.78 s while "없다고" collapses to 0.00 s.
+        bb = whisper_align._clean_words([("어쩔", 62.40, 62.82, 1.0), (" 수", 62.82, 64.60, 0.9), (" 없다고", 64.60, 64.60, 0.5)])
+        self.assertAlmostEqual(bb[1][1], 62.82)
+        self.assertAlmostEqual(bb[2][2], 64.60)
+        self.assertGreater(bb[1][2] - bb[1][1], 0.3)
+        self.assertGreater(bb[2][2] - bb[2][1], 1.0)
+        for a, b in zip(bb, bb[1:]):
+            self.assertLessEqual(a[2], b[1] + 1e-9)
+
+        # In The End [31] pattern: "Things" collapses to 0.00 s before "aren't" (0.66 s).
+        lp = whisper_align._clean_words([("Things", 93.50, 93.50, 0.83), (" aren't", 93.50, 94.16, 0.97), (" the", 94.16, 94.28, 0.97)])
+        self.assertAlmostEqual(lp[0][1], 93.50)
+        self.assertAlmostEqual(lp[1][2], 94.16)
+        self.assertGreater(lp[0][2] - lp[0][1], 0.15)
+        self.assertGreater(lp[1][2] - lp[1][1], 0.3)
+        for a, b in zip(lp, lp[1:]):
+            self.assertLessEqual(a[2], b[1] + 1e-9)
+
+        # BIGBANG [20] pattern: "(I" holds 1.98 s, "love" and "you" collapse to 0.00 s, "more" holds 2.00 s.
+        br = whisper_align._clean_words([("(I", 108.14, 110.12, 0.01), (" love", 110.12, 110.12, 0.65), (" you", 110.12, 110.12, 0.99), (" more", 110.12, 112.12, 0.13)])
+        self.assertAlmostEqual(br[0][1], 108.14)
+        self.assertAlmostEqual(br[-1][2], 112.12)
+        for w in br:
+            self.assertGreater(w[2] - w[1], 0.2)
+        for a, b in zip(br, br[1:]):
+            self.assertLessEqual(a[2], b[1] + 1e-9)
+
+    def test_split_echoes_splits_trailing_multiword_and_hangul_brackets_only(self):
+        from ktvibes import lyrics
+        lines = [
+            {"t": 10.0, "text": "But I love you (I love you more more)"},
+            {"t": 12.0, "text": "빌어 제발 잊게 해달라고 (거짓말이야)"},
+            {"t": 15.0, "text": "Yeah, love is pain (dedicated)"},
+            {"t": 17.0, "text": "I'm so sorry (sorry)"},
+            {"t": 19.0, "text": "Diamond (yes), diamond (yes), ohhh"},
+            {"t": 21.0, "text": "(Oooh yeah)"},
+            {"t": 23.0, "text": "Exact line (do not split)", "exact": True},
+        ]
+        out = lyrics.split_echoes(lines)
+        self.assertEqual(
+            [l["text"] for l in out],
+            [
+                "But I love you",
+                "(I love you more more)",
+                "빌어 제발 잊게 해달라고",
+                "(거짓말이야)",
+                "Yeah, love is pain (dedicated)",
+                "I'm so sorry (sorry)",
+                "Diamond (yes), diamond (yes), ohhh",
+                "(Oooh yeah)",
+                "Exact line (do not split)",
+            ],
+        )
+        self.assertTrue(lyrics.echo(out[1]))
+        self.assertTrue(lyrics.echo(out[3]))
+        self.assertGreater(out[1]["t"], 10.0)
+        self.assertLess(out[1]["t"], 12.0)
+        self.assertGreater(out[3]["t"], 12.0)
+        self.assertLess(out[3]["t"], 15.0)
+        # line_starts() attaches split echoes to their lead lines via `over`.
+        lyrics.line_starts(out)
+        self.assertEqual(out[1].get("over"), 0)
+        self.assertEqual(out[3].get("over"), 2)
+
+    def test_echo_time_units_is_not_crushed_before_next_lead_line(self):
+        import numpy as np
+        from ktvibes import lyrics
+        lines = [
+            {"t": 106.14, "text": "But I love you", "units": [["But ", 107.25, 107.43], ["I ", 107.43, 107.63], ["love ", 107.63, 107.91], ["you", 107.91, 108.13]]},
+            {"t": 107.67, "text": "(I love you more more)"},
+            {"t": 107.99, "text": "I'm so sorry but I love you", "units": [["I'm ", 108.17, 108.23], ["so ", 108.23, 109.39], ["you", 110.83, 110.97]]},
+        ]
+        energy = np.ones(int(120 / 0.05), dtype=np.float32)
+        lyrics.time_units(lines, energy)
+        units = lines[1]["units"]
+        self.assertGreaterEqual(units[0][1], 107.83)
+        self.assertLessEqual(units[0][1], 108.13)
+        self.assertGreaterEqual(units[-1][2] - units[0][1], 1.5)
