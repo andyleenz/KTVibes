@@ -1245,3 +1245,64 @@ class MusicEndTest(unittest.TestCase):
             self.stem(folder, 5, 4)
             (Path(folder) / "vocals.opus").write_bytes(b"not audio")
             self.assertIsNone(stems.song_end(Path(folder)))
+
+
+class DeviceSelectionTests(unittest.TestCase):
+    def _fake_torch(self, *, cuda_devices=(), xpu=False, mps=False):
+        from types import SimpleNamespace
+        cuda = SimpleNamespace(
+            is_available=lambda: bool(cuda_devices),
+            device_count=lambda: len(cuda_devices),
+            get_device_properties=lambda i: SimpleNamespace(**cuda_devices[i]),
+        )
+        return SimpleNamespace(
+            cuda=cuda,
+            xpu=SimpleNamespace(is_available=lambda: xpu, get_device_name=lambda i: "Intel Arc"),
+            backends=SimpleNamespace(mps=SimpleNamespace(is_available=lambda: mps)),
+        )
+
+    def test_override_env_takes_precedence(self):
+        from unittest.mock import patch
+        from ktvibes import device
+        with patch.dict(os.environ, {"KTVIBES_DEVICE": "cpu"}):
+            self.assertEqual(device.select(), "cpu")
+
+    def test_prefers_discrete_gpu_over_integrated_even_with_more_shared_memory(self):
+        from unittest.mock import patch
+        from ktvibes import device
+        fake = self._fake_torch(cuda_devices=[
+            {"name": "AMD Radeon(TM) Graphics", "is_integrated": 1, "total_memory": 32 * 1024**3},
+            {"name": "AMD Radeon RX 9070 XT", "is_integrated": 0, "total_memory": 16 * 1024**3},
+        ])
+        with patch.dict(os.environ, {"KTVIBES_DEVICE": ""}), patch.dict("sys.modules", {"torch": fake}):
+            self.assertEqual(device.select(), "cuda:1")
+
+    def test_breaks_ties_between_discrete_gpus_by_vram(self):
+        from unittest.mock import patch
+        from ktvibes import device
+        fake = self._fake_torch(cuda_devices=[
+            {"name": "GPU Small", "is_integrated": 0, "total_memory": 8 * 1024**3},
+            {"name": "GPU Large", "is_integrated": 0, "total_memory": 24 * 1024**3},
+        ])
+        with patch.dict(os.environ, {"KTVIBES_DEVICE": ""}), patch.dict("sys.modules", {"torch": fake}):
+            self.assertEqual(device.select(), "cuda:1")
+
+    def test_falls_back_through_xpu_mps_and_cpu(self):
+        from unittest.mock import patch
+        from ktvibes import device
+        with patch.dict(os.environ, {"KTVIBES_DEVICE": ""}):
+            with patch.dict("sys.modules", {"torch": self._fake_torch(xpu=True)}):
+                self.assertEqual(device.select(), "xpu")
+            with patch.dict("sys.modules", {"torch": self._fake_torch(mps=True)}):
+                self.assertEqual(device.select(), "mps")
+            with patch.dict("sys.modules", {"torch": self._fake_torch()}):
+                self.assertEqual(device.select(), "cpu")
+
+    def test_align_bucket_length_rounds_up_to_fixed_buckets(self):
+        from ktvibes.align import _bucket_length
+        sr = 16000
+        self.assertEqual(_bucket_length(2 * sr, sr), 5 * sr)
+        self.assertEqual(_bucket_length(5 * sr, sr), 5 * sr)
+        self.assertEqual(_bucket_length(6 * sr, sr), 16 * sr)
+        self.assertEqual(_bucket_length(30 * sr, sr), 36 * sr)
+        self.assertEqual(_bucket_length(40 * sr, sr), 48 * sr)
