@@ -1010,6 +1010,23 @@ class LyricsMatchTests(unittest.TestCase):
             energy[round((t + 75) / .05):round((t + 75) / .05) + 40] = 1
         self.assertAlmostEqual(find_shift([{'t': t, 'text': 'la'} for t in stamps], energy), 75, delta=.1)
 
+    def test_a_silent_intro_is_found_when_the_song_has_no_pauses(self):
+        import numpy as np
+        from ktvibes.lyrics import find_shift
+        # BIGBANG's Lies: the video adds ~23 s, a few words are spoken over it, then it is sung without a break.
+        stamps = [17.2, 19.37, 21.85, 25.54, 28.31, 32.25, 34.7, 36.28, 40.06, 43.58, 45.54, 47.98, 50.12, 55.35]
+        lines = [{'t': t, 'text': 'la'} for t in stamps]
+        energy = np.zeros(2400)
+        energy[636:646] = .3
+        energy[811:] = 1
+        self.assertAlmostEqual(find_shift(lines, energy), 23.35, delta=.1)
+        # A softly sung opening is quiet, not silent, and stays where it is.
+        soft = energy.copy()
+        soft[344:811] = .1
+        self.assertEqual(find_shift(lines, soft), 0)
+        # So does a song whose later lines would be pushed past the end.
+        self.assertEqual(find_shift(lines, energy[:1500]), 0)
+
     def test_a_song_that_fits_is_not_moved_to_a_far_repeat(self):
         import numpy as np
         from ktvibes.lyrics import find_shift

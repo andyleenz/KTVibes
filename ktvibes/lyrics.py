@@ -308,9 +308,37 @@ def find_shift(lines: list[dict], energy, hop: float = 0.05, limit: float = 30.0
     # from 5.8 s). Later shifts are searched only when the stamps fit badly as they are and nothing fits
     # nearer, so a song that already fits can't latch onto a far repeat of its chorus.
     later = len(energy) * hop - starts[0]
-    if in_place >= 0.25 or later <= limit:
+    if in_place >= 0.25:
         return 0.0
-    return search(np.arange(limit + hop, later + hop / 2, hop))
+    if later > limit and (shift := search(np.arange(limit + hop, later + hop / 2, hop))):
+        return shift
+    return silent_intro(starts, energy, hop)
+
+def silent_intro(starts, energy, hop: float = 0.05) -> float:
+    """Seconds from the first stamp to the first sustained singing, when the opening lines fall in silence.
+
+    Lines sung without a pause leave no onsets to match, so a longer intro goes unnoticed (BIGBANG's Lies:
+    stamped from 17.2 s, sung nonstop from 40.6 s, and no shift scored above 0.09)."""
+    import numpy as np
+    energy = np.asarray(energy)
+    loud = np.percentile(energy, 95)
+    window = int(3 / hop)
+    active = energy > loud * 0.15
+    if len(active) < window:
+        return 0.0
+    # Three seconds mostly sung: a word or two spoken over the intro is not the song starting.
+    total = np.concatenate([[0], np.cumsum(active)])
+    sustained = np.flatnonzero(active[:len(active) - window + 1] & (total[window:] - total[:-window] >= window * 0.7))
+    if not len(sustained):
+        return 0.0
+    begin = sustained[0] * hop
+    # Softly sung lines are quiet, not silent: only stamps with next to nothing under them count.
+    silent = sum(energy[int(a / hop):int(b / hop) + 1].max() < loud * 0.05
+                 for a, b in zip(starts, starts[1:]) if b <= begin)
+    shift = begin - starts[0]
+    if silent < 3 or starts[-1] + shift >= len(energy) * hop:
+        return 0.0
+    return round(float(shift), 2)
 
 def line_scores(lines: list[dict], energy, hop: float, reach: int):
     """Onset score of each line at every shift of -reach..reach frames; NaN where the line leaves the audio
