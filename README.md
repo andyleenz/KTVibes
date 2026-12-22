@@ -38,6 +38,32 @@
 
 You need a computer connected to the TV, and phones on the same Wi-Fi. An NVIDIA GPU (CUDA 12.8 driver) or an Apple Silicon Mac makes song preparation fast. Without one, KTVibes falls back to the CPU, which is slower.
 
+### Desktop apps
+
+| Your computer | Download | Then |
+|---|---|---|
+| Windows (64-bit) | [KTVibes-Setup-x64.exe](https://github.com/andyleenz/KTVibes/releases/latest/download/KTVibes-Setup-x64.exe) | Run it, then open KTVibes from the Start menu |
+| Mac (Apple Silicon, macOS 13+) | [KTVibes-AppleSilicon.dmg](https://github.com/andyleenz/KTVibes/releases/latest/download/KTVibes-AppleSilicon.dmg) | Open it and drag KTVibes to Applications |
+| Linux (x86_64) | [KTVibes-x86_64.AppImage](https://github.com/andyleenz/KTVibes/releases/latest/download/KTVibes-x86_64.AppImage) | `chmod +x KTVibes-x86_64.AppImage`, then run it |
+
+The downloads are small because the apps fetch everything else themselves: Windows during setup, Mac and Linux on the first start. That takes several minutes and [several GB](#disk-space-and-gpu-selection). After that, KTVibes opens the TV page in your browser. Allow incoming connections if your firewall asks, so phones can reach the remote.
+
+**The apps are not signed yet, so Windows and macOS warn you the first time:**
+
+- **Windows:** if SmartScreen says it protected your PC, choose **More info**, then **Run anyway**.
+- **macOS 15 and later:** open **System Settings > Privacy & Security** and choose **Open Anyway**. On earlier versions, Control-click the app and choose **Open**.
+
+<details>
+<summary>Where files go, and how to stop KTVibes</summary>
+
+- **Windows:** installs for your user only, with no admin rights, in `%LOCALAPPDATA%\Programs\KTVibes`. Songs are in its `cache` folder.
+- **Mac:** songs and the runtime are in `~/Library/Application Support/KTVibes`. Quit the app to stop the server.
+- **Linux:** songs and the app's files are in `~/.local/share/KTVibes`. A terminal window shows progress; close it or press Ctrl+C to stop. It uses the ffmpeg and Node.js 22+ already on your computer, and downloads its own copies of any that are missing.
+
+</details>
+
+### Install from the terminal
+
 **Linux / macOS**
 
 ```bash
@@ -46,7 +72,7 @@ curl -LsSf https://raw.githubusercontent.com/andyleenz/KTVibes/main/install.sh |
 
 The script needs `git`, `ffmpeg` and Node.js 22+, and tells you how to install any that are missing (`brew install git ffmpeg node` on macOS). It installs [uv](https://docs.astral.sh/uv/), clones KTVibes to `~/KTVibes`, and adds a `ktvibes` command.
 
-**Windows** (run in PowerShell; new, reports welcome)
+**Windows** (PowerShell)
 
 ```powershell
 irm https://raw.githubusercontent.com/andyleenz/KTVibes/main/install.ps1 | iex
@@ -63,31 +89,21 @@ uv sync --no-group cu128 --group cpu
 uv run --no-group cu128 --group cpu ktvibes
 ```
 
-For NVIDIA or macOS, use `uv sync` and `uv run ktvibes` without the group flags. On Windows and Linux, plain `uv run` selects CUDA even if you previously installed the CPU build. Keep the CPU flags on each manual run or use the installer’s launcher.
+For NVIDIA or macOS, use `uv sync` and `uv run ktvibes` without the group flags. On Windows and Linux, plain `uv run` selects CUDA even if you previously installed the CPU build. Keep the CPU flags on each manual run or use the install script's `ktvibes` command.
 
-**Download sizes and GPU selection**
-
-Windows and Linux installers select CUDA only when `nvidia-smi` reports a GPU. If the query fails or takes longer than five seconds, they select CPU-only PyTorch. Windows Setup records the choice in `setup.log` in the install folder. To override detection, set `KTVIBES_TORCH` to `cpu` or `cu128` before installing. The Linux AppImage remembers an override until you start it with `KTVIBES_TORCH=auto`.
+### Disk space and GPU selection
 
 Allow about 8 GB on disk with NVIDIA. The installation uses about 6.5 GB, mostly for PyTorch with CUDA. The CPU build saves several GB. **Every build** downloads the vocal separation model (80 MB) and lyric alignment model (1.2 GB) on first use.
 
-**Desktop apps**
-
-If you would rather not use a terminal, download the app for your computer from the [latest release](https://github.com/andyleenz/KTVibes/releases/latest). The Windows installer and the Mac app were contributed by Jeff Shih. Releases include the apps from the next one on; until the latest release lists them, use the scripts above.
-
-- **64-bit Windows:** download `KTVibes-Setup-x64.exe` and run it. It installs for your user only, with no admin rights, to `%LOCALAPPDATA%\Programs\KTVibes`. Setup downloads its own Python, Node.js, FFmpeg and the packages, which takes several minutes and about the same disk as the script install. Songs are cached in the `cache` folder inside that directory. Open KTVibes from the Start menu; it starts the server and opens the TV page. The installer is not signed, so Windows SmartScreen may say it protected your PC. Choose **More info**, then **Run anyway**.
-- **Apple Silicon Mac (macOS 13+):** download `KTVibes-AppleSilicon.dmg`, open it, and drag KTVibes to Applications. The first launch downloads the runtime and packages and then opens the TV page. The app is not signed or notarized, so macOS blocks it at first. Control-click the app and choose **Open**. On macOS 15 and later, instead open **System Settings > Privacy & Security** and choose **Open Anyway**. Songs and the runtime live in `~/Library/Application Support/KTVibes`. Quit the app to stop the server.
-- **Linux (x86_64):** download `KTVibes-x86_64.AppImage`, make it executable with `chmod +x KTVibes-x86_64.AppImage`, and run it. The first start downloads the packages for your hardware. A terminal window shows progress; close it or press Ctrl+C to stop KTVibes. It uses the ffmpeg and Node.js 22+ already on your computer, and downloads its own copies of any that are missing. Songs and the app's files live in `~/.local/share/KTVibes`.
-
-Allow incoming connections if your firewall asks, so phones can reach the remote.
+On Windows and Linux, the apps and install scripts select CUDA only when `nvidia-smi` reports a GPU. If the query fails or takes longer than five seconds, they select CPU-only PyTorch. Windows Setup records the choice in `setup.log` in the install folder. To override detection, set `KTVIBES_TORCH` to `cpu` or `cu128` before installing. The Linux AppImage remembers an override until you start it with `KTVIBES_TORCH=auto`.
 
 ## Use
 
-1. Run `ktvibes`.
-2. On the TV computer, open the TV address `ktvibes` prints (`http://localhost:8765`, or the next free port if another program uses 8765) and click **Enable sound**. Click **Fullscreen** if you like.
+1. Open the KTVibes app, or run `ktvibes` if you installed from the terminal.
+2. On the TV computer, click **Enable sound** on the TV page. The apps open it for you; from the terminal, open the TV address `ktvibes` prints (`http://localhost:8765`, or the next free port if another program uses 8765). Click **Fullscreen** if you like.
 3. Scan the QR code with a phone, search for a song, and tap it to queue it.
 
-The first song starts as soon as it is ready. Later songs are prepared while earlier ones play, so queue a few ahead; without a GPU, a song takes a minute or so to prepare. Re-queuing a song is instant because everything is cached in `cache/`.
+The first song starts as soon as its audio and lyrics are ready; its music video joins in once it has downloaded. Later songs are prepared while earlier ones play, so queue a few ahead; without a GPU, a song takes a minute or so to prepare. Re-queuing a song is instant because everything is cached in `cache/`.
 
 ### Classic theme
 
@@ -104,21 +120,25 @@ From the remote's controls panel you can also blur or hide the music video (hand
 
 ## Updating
 
-**From 0.1.0** (no `ktvibes update` yet): stop KTVibes and run the [install command](#install) for your system again. It updates in place and keeps your songs. Then open a new terminal, run `ktvibes`, and click **Enable sound** on the TV.
+See [CHANGELOG.md](CHANGELOG.md) for what changed. Your cached songs and queue are kept.
 
-**From 0.2.0 on:** stop KTVibes (Ctrl+C), then run:
+**Desktop apps:** stop KTVibes, then download the [latest version](#desktop-apps).
+
+- **Windows:** run the new `KTVibes-Setup-x64.exe` over the existing install.
+- **Mac:** drag the new KTVibes to Applications, replacing the old one.
+- **Linux:** replace the old AppImage with the new one, and make it executable.
+
+The Mac and Linux apps update their packages on the next start.
+
+**Installed from the terminal:** stop KTVibes (Ctrl+C), then run:
 
 ```bash
 ktvibes update
 ```
 
-This pulls the latest version; the next `ktvibes` installs any new dependencies. See [CHANGELOG.md](CHANGELOG.md) for what changed. Manual installs: `git pull`, then `uv run ktvibes`. Your cached songs and queue are kept. Songs cached as FLAC by older versions are converted to the smaller format the next time they are queued.
+The next `ktvibes` installs any new dependencies. Version 0.1.0 has no `ktvibes update`; run the [install command](#install-from-the-terminal) again instead. Manual installs: `git pull`, then start KTVibes as before.
 
-**Windows installer:** run the newer `KTVibes-Setup-x64.exe` over the existing install. It keeps your songs and updates the packages. `ktvibes update` does not apply to it.
-
-**Apple Silicon app:** download the newer DMG and drag KTVibes to Applications, replacing the old one. The next launch updates the packages and keeps your songs.
-
-**Linux AppImage:** download the newer AppImage and replace the old file. The next start updates the packages and keeps your songs.
+Songs cached as FLAC by older versions are converted to the smaller format the next time they are queued.
 
 ## Configuration
 
@@ -126,7 +146,7 @@ This pulls the latest version; the next `ktvibes` installs any new dependencies.
 |---|---|---|
 | `KTVIBES_PORT` | `8765` | Server port. Unset, KTVibes moves to the next free port when another program uses 8765 (not when `KTVIBES_REMOTE_URL` is set, since the QR code shows that address as given) |
 | `KTVIBES_REMOTE_URL` | detected | Address in the QR code. Set it if detection picks the wrong network, e.g. with a VPN: `http://<pc-ip>:8765` (the QR code adds `/remote`) |
-| `KTVIBES_CACHE` | `./cache` | Where songs are stored, about 30 MB each |
+| `KTVIBES_CACHE` | `./cache` | Where songs are stored, roughly 30 to 70 MB each, mostly video. The desktop apps use [their own folders](#desktop-apps) |
 | `KTVIBES_COOKIES_FROM_BROWSER` | unset | If songs fail with "Sign in to confirm you're not a bot", set this to a browser you're signed in to YouTube with (`chrome`, `firefox`, `edge`, `safari`…), and KTVibes uses its YouTube cookies |
 | `KTVIBES_VIDEO_HEIGHT` | `720` | Highest music video resolution to download, e.g. `1080` (about twice the size) |
 | `KTVIBES_OPEN_BROWSER` | unset | Set to `1` to open the TV page in the default browser when KTVibes starts. The desktop apps do this |
@@ -153,8 +173,8 @@ LRCLIB ──────────▶ line-timed lyrics ──MMS aligner─�
 
 | Step | What happens | Time |
 |---|---|---|
-| Download | Audio and H.264 video (up to 1080p) | network-bound |
-| Separate | Demucs `htdemucs` splits vocals from the music, saved as FLAC | 5–35 s |
+| Download | Audio and H.264 video (up to 720p by default) | network-bound |
+| Separate | Demucs `htdemucs` splits vocals from the music, saved as Opus | 5–35 s |
 | Lyrics | LRCLIB lookup in the song's own script; pick another language from the remote | 1–3 s |
 | Timing | Forced alignment of each line against the vocals; energy estimate as fallback | 1–5 s |
 | Play | The TV plays both tracks in sync with the video; key shift runs in an AudioWorklet | — |
