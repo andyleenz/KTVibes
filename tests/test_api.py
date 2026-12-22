@@ -521,3 +521,42 @@ class PlayNextTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([(i['id'], i['number']) for i in state.upcoming], [('bbbbbbbbbbb', 10002), ('aaaaaaaaaaa', 10001)])
             with self.assertRaisesRegex(ValueError, 'already in the queue'):
                 await state.control({'action': 'reserve', 'number': 10001})
+
+    async def test_promoted_song_starts_playing_even_after_previous_song_was_paused(self):
+        from ktvibes.queue import State
+        state = State()
+        a = await state.add('aaaaaaaaaaa', 'A', 'One')
+        a['status'] = 'ready'
+        state.promote()
+        self.assertIs(state.current, a)
+        self.assertTrue(state.playing)
+
+        await state.control({'action': 'pause'})
+        self.assertFalse(state.playing)
+        await state.control({'action': 'skip'})
+        self.assertIsNone(state.current)
+
+        b = await state.add_next('bbbbbbbbbbb', 'B', 'Two')
+        b['status'] = 'ready'
+        state.promote()
+        self.assertIs(state.current, b)
+        self.assertTrue(state.playing)
+
+        await state.control({'action': 'pause'})
+        self.assertFalse(state.playing)
+        c = await state.add('ccccccccccc', 'C', 'Three')
+        c['status'] = 'ready'
+        await state.control({'action': 'skip'})
+        self.assertIs(state.current, c)
+        self.assertTrue(state.playing)
+
+        await state.control({'action': 'pause'})
+        self.assertFalse(state.playing)
+        await state.control({'action': 'skip'})
+        self.assertIsNone(state.current)
+        await state.add('ddddddddddd', 'D', 'Four')
+        e = await state.add('eeeeeeeeeee', 'E', 'Five')
+        e['status'] = 'ready'
+        await state.add_next('eeeeeeeeeee', 'E', 'Five')
+        self.assertIs(state.current, e)
+        self.assertTrue(state.playing)
