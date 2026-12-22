@@ -26,7 +26,7 @@ function render(next){
  $('connection').textContent=state.theme==='classic'?(!tv?'Open /tv on a device':state.player_audio?'Device ready':'Tap Enable sound on the device'):tv?'TV connected':'TV offline';
  $('connection').classList.toggle('warn',!state.player_audio);$('connection').classList.toggle('off',!tv);
  $('tv-lost').hidden=tv||!state.current;$('tv-mute').hidden=!tv||state.player_audio;
- document.body.dataset.theme=state.theme||'default';placeSheet();showNow(!before);showControls(before);showQueue(before);showClassic();classicUi?.render(state);lyricsState(state);
+ document.body.dataset.theme=state.theme||'default';placeSheet();showNow(!before);showControls(before);showQueue(before);showClassic();classicUi?.render(state);lyricsState(state);showApplying();
  const ready=state.theme+[state.current,...state.upcoming].filter(i=>i?.status==='ready').map(i=>i.key).join();  // a theme switch loads that theme's lists
  if(ready!==readyKeys){readyKeys=ready;if(isClassic()){loadRecent();classicUi?.loadBook();}else loadLibrary();}
  markQueued();
@@ -70,7 +70,7 @@ $('scrub').oninput=()=>{scrubbing=true;$('position').textContent=clock(Number($(
 $('scrub').onchange=()=>{scrubbing=false;send({action:'seek',position:Number($('scrub').value)});};
 const playPause=()=>{haptic(8);send({action:state?.playing?'pause':'play'});};
 $('hero-play').onclick=$('dock-play').onclick=playPause;
-$('skip').onclick=()=>{haptic(12);send({action:'skip'});};
+$('skip').onclick=()=>{haptic(12);send({action:'skip',key:state?.current?.key??null});};
 $('tv-retry').onclick=()=>location.reload();
 // The dock hides while the card is on screen; when the card leaves, the dock rises and its art drops in.
 let heroVisible=false;
@@ -608,6 +608,15 @@ function bottomSheet(onShut){
  dragToClose(panel,shut,f=>{sheet.style.opacity=f??'';},{get scrollTop(){return panel.querySelector('.lyric-options')?.scrollTop||0;}});
  return {sheet,panel,shut};
 }
+// Changing lyrics fetches them and times every word against the vocals, which can take a while: the tapped row says
+// where it is up to (the server reports it on the song's entry).
+let applying=null;
+function showApplying(){
+ if(!applying)return;
+ const item=[state?.current,...state?.upcoming||[]].find(i=>i?.id===applying.song&&i.relyric===applying.choice),part=item?.relyric_progress;
+ applying.note.textContent=part==null?'Getting these lyrics…':`Timing the words to the singing… ${Math.round(part*100)}%`;
+}
+const APPLIED={stage:['On the TV now',', on the TV now'],queue:['Ready for when it plays',', ready for its turn'],saved:['Saved for next time','']};
 async function pickLyrics(song){
  let hold;  // counts down a wait LRCLIB asked for
  const {panel,shut}=bottomSheet(()=>clearInterval(hold)),list=el('div',undefined,'lyric-options'),close=el('button','Close');
@@ -646,9 +655,18 @@ async function pickLyrics(song){
     top.append(el('b',o.language),el('span',[o.track,o.artist,o.album].filter(Boolean).join(', ')),...(o.current?[el('em','In use')]:[]),lines);
     b.append(top,...o.preview.map(line=>el('small',line)),el('small',`${o.lines} lines${gap}`,'count'));
     b.onclick=async()=>{
-     for(const other of list.children)other.disabled=true;b.classList.add('busy');
-     try{await api(`/api/songs/${song.id}/lyrics`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:o.id})});toast(`Lyrics for ${song.title} set to ${o.track||o.language}`);shut();}
-     catch(error){toast(error.message,undefined,'err');for(const other of list.children)other.disabled=false;b.classList.remove('busy');}
+     for(const other of list.children)other.disabled=true;list.classList.add('applying');b.classList.add('busy');b.querySelector('.apply')?.remove();haptic(8);
+     const note=el('small',undefined,'apply'),mine={song:song.id,choice:o.id,note};note.setAttribute('role','status');b.append(note);applying=mine;showApplying();
+     try{
+      const {applied}=await api(`/api/songs/${song.id}/lyrics`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:o.id})}),[said,where]=APPLIED[applied]||APPLIED.saved;
+      for(const row of list.querySelectorAll('.lyric-option.current')){row.classList.remove('current');row.querySelector('em')?.remove();}
+      b.classList.remove('busy');b.classList.add('current','done');top.insertBefore(el('em','In use'),lines);note.textContent=`✓ ${said}`;haptic([10,40,10]);
+      toast(`Lyrics for ${song.title} set to ${o.track||o.language}${where}`);setTimeout(shut,1100);
+     }catch(error){
+      // Said on the row as well: the toast is gone in seconds and the sheet stays open to try again.
+      toast(error.message,undefined,'err');note.textContent=`Lyrics not changed. ${error.message}`;note.classList.add('failed');
+      for(const other of list.children)other.disabled=false;list.classList.remove('applying');b.classList.remove('busy');
+     }finally{if(applying===mine)applying=null;}
     };
     if(query||first||o.current)list.append(b);else extra.push(b);
    }

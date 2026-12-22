@@ -4,6 +4,21 @@ Notable changes to KTVibes. To get the latest version, see [Updating](README.md#
 
 ## [Unreleased]
 
+### Changed
+- Changing a song's lyrics shows what is happening. The version you tap reports its progress while the words are timed, then whether it is on the TV, ready for the song's turn or saved for later; a failure says why and leaves the old lyrics in place. The TV announces the change too.
+- A song no longer waits for its video. It starts once the audio and lyrics are ready, and the video joins in when it has downloaded. The next song is prepared meanwhile.
+- Opening the TV page on a second device no longer stops the TV that is playing. The new page takes over when you turn its sound on, and the first one offers to take the stage back.
+- Updated yt-dlp to 2026.12.12.
+
+### Fixed
+- After pausing a song and skipping it, the next one starts playing instead of waiting paused. *([Taeyoung Park](https://github.com/simplegggg1))*
+- Lyrics chosen for a song that was ready in the queue are used when it plays; before, it kept the old ones.
+- Two phones skipping the same song at once no longer skip the next one as well.
+- Songs LRCLIB doesn't have no longer get the lyrics of another artist's song with the same title. The lyrics picker still lists those, last.
+- One slow answer from LRCLIB no longer leaves a song without lyrics.
+- Undoing a removal works even if the song's download was deleted in between.
+- If a song's audio fails to load, the TV tries once more and then skips it, instead of stopping there.
+
 ## [0.9.3] - 2026-12-21
 
 ### Changed

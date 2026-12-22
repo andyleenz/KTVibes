@@ -1,10 +1,12 @@
 """Unicode LRC support. Run: uv run python -m ktvibes.lyrics ARTIST TITLE SECONDS"""
 import asyncio
+import difflib
 import functools
 import itertools
 import json
 import re
 import sys
+import unicodedata
 
 STAMP = re.compile(r"\[(\d+):(\d+(?:\.\d+)?)\]")
 VOICE = re.compile(r"(v\d+):\s*")
@@ -493,6 +495,34 @@ def rank(candidate: dict, titles: list[str], duration: float, want: str | None =
     return (not any(t.casefold() in track for t in titles), "instrumental" in track, want is not None and not native(candidate, want),
             abs(float(candidate["duration"]) - duration))
 
+FILLER = {"the", "and", "feat", "ft", "dj", "mc"}
+
+def name_key(name: str) -> str:
+    """A name for loose comparison: no case, accents, spaces or punctuation."""
+    bare = "".join(c for c in unicodedata.normalize("NFKD", name.casefold()) if not unicodedata.combining(c))
+    return unicodedata.normalize("NFC", re.sub(r"[\W_]", "", bare))
+
+def stranger(candidate: dict, artist: str, hints: tuple[str, ...] = ()) -> bool:
+    """Whether a record is clearly by someone else. Names in different scripts (周杰倫, Jay Chou) can't be
+    compared, so they pass; so does a record whose artist the YouTube title names."""
+    theirs = candidate.get("artistName") or ""
+    if not name_key(theirs) or not name_key(artist):
+        return False
+    if any(re.search(rf"(?<!\w){re.escape(theirs.casefold())}(?!\w)", hint.casefold()) for hint in hints):
+        return False
+    comparable = False
+    for a in variants(artist):
+        for b in variants(theirs):
+            x, y = name_key(a), name_key(b)
+            if not x or not y or script(a) != script(b):
+                continue
+            comparable = True
+            shared = set(re.findall(r"\w{2,}", a.casefold())) & set(re.findall(r"\w{2,}", b.casefold())) - FILLER
+            # Simplified and traditional forms, or P!nk and Pink, differ by a character.
+            if shared or x == y or difflib.SequenceMatcher(None, x, y).ratio() >= (0.75 if script(a) == "latin" else 0.6):
+                return False
+    return comparable
+
 def fits(candidate: dict, duration: float) -> bool:
     # Some LRCLIB records put untimed text in syncedLyrics; require real timestamps.
     # Music videos often run a few seconds longer than the album track; alignment re-times the lines.
@@ -528,11 +558,19 @@ async def lookup(artist: str, title: str, duration: float, hints: tuple[str, ...
     import httpx
     artists, titles = variants(artist), variants(title)
     want = wanted_script(artist, title, *hints)
-    found = []
+    found, by_title = [], set()  # by_title: ids only the title search gave, which may be another artist's song
     # Without a language hint, a record with CJK lyrics still suggests romanized ones are a poor second.
-    good = lambda c: fits(c, duration) and (native(c, want) if want else (native(c) or not any(map(native, found))))
+    other = lambda c: c.get("id") in by_title and stranger(c, artist, hints)
+    good = lambda c: fits(c, duration) and not other(c) and (native(c, want) if want else (native(c) or not any(map(native, found))))
     async with lrclib() as client:
-        response = await client.get("/api/get", params={"artist_name": artist, "track_name": title, "duration": round(duration)})
+        for attempt in range(3):  # as below: one slow answer shouldn't cost the song its lyrics
+            try:
+                response = await client.get("/api/get", params={"artist_name": artist, "track_name": title, "duration": round(duration)})
+                break
+            except httpx.TransportError:
+                if attempt == 2:
+                    raise
+                await asyncio.sleep(1 + attempt)
         if response.status_code == 200:
             found.append(response.json())
         searches = [{"artist_name": a, "track_name": t} for a in artists for t in titles] + [{"q": f"{a} {t}"} for a in artists for t in titles] + [{"track_name": t} for t in titles]
@@ -547,7 +585,10 @@ async def lookup(artist: str, title: str, duration: float, hints: tuple[str, ...
                 try:
                     response = await client.get("/api/search", params=params)
                     response.raise_for_status()
-                    found += response.json()
+                    records = response.json()
+                    if "artist_name" not in params and "q" not in params:
+                        by_title |= {c.get("id") for c in records} - {c.get("id") for c in found}
+                    found += records
                     break
                 except (httpx.TransportError, httpx.HTTPStatusError) as error:
                     failure = error
@@ -560,13 +601,15 @@ async def lookup(artist: str, title: str, duration: float, hints: tuple[str, ...
         if failure and (not found or limited and exhaustive):
             raise failure
     unique = {c.get("id") or id(c): c for c in found if fits(c, duration)}
+    if not exhaustive:  # the picker still offers them, last, for someone to judge
+        unique = {key: c for key, c in unique.items() if not other(c)}
     if not want:
         # Latin-only names (say "NewJeans - Super Shy"): the original language usually has the most records;
         # translations and other-language releases fewer. Ties favour Korean, then Chinese.
         votes = [script(c.get("syncedLyrics") or "") for c in unique.values()]
         votes = [v for v in votes if v != "latin"]
         want = max(("ko", "zh", "ja"), key=votes.count) if votes else None
-    return sorted(unique.values(), key=lambda c: rank(c, titles, duration, want)), limited
+    return sorted(unique.values(), key=lambda c: (other(c), *rank(c, titles, duration, want))), limited
 
 async def fetch(artist: str, title: str, duration: float, hints: tuple[str, ...] = ()) -> dict:
     """The best record's lyrics. `partial`: LRCLIB cut the search short, so look again next time."""

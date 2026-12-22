@@ -319,7 +319,10 @@ body.sheet-open .toast.on{transform:translate(-50%,0)}
 .lyric-option em{flex:none;padding:2px 8px;border-radius:8px;background:var(--lime);color:var(--on-lime);font-size:11px;font-style:normal}
 .lyric-option small{font-size:13px;opacity:.85;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .lyric-option small.count{font-size:11px;color:var(--muted)}
-.lyric-option.current{border-color:var(--lime)}.lyric-option.busy{opacity:.6}
+.lyric-option.current{border-color:var(--lime)}.lyric-option.busy{border-color:var(--lime)}.lyric-option:is(.busy,.done):disabled{opacity:1}
+.lyric-options.applying .lyric-option:not(.busy,.done){opacity:.45}
+.lyric-option small.apply{margin-top:4px;color:var(--lime);font-weight:600;opacity:1;white-space:normal}.lyric-option small.apply.failed{color:var(--red)}
+.lyric-option.busy small.apply::before{content:'';display:inline-block;width:11px;height:11px;margin-right:7px;vertical-align:-1px;border:2px solid;border-right-color:transparent;border-radius:50%;animation:spin .8s linear infinite}
 .lyric-all{padding:12px;color:var(--muted);font-size:13px}
 /* A queued song's menu: the song, then its actions, in the same bottom sheet as the lyrics picker. */
 body:not([data-theme=classic]) .lyric-sheet .handle{display:block;flex:none;width:40px;height:5px;margin:-4px auto 14px;border-radius:3px;background:#ffffff40}

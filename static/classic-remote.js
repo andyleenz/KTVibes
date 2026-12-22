@@ -72,7 +72,7 @@ export function classicRemote({send,toast,haptic,swipeable}){
  }
  $('hs-reserve').onclick=()=>reserve(false);$('hs-first').onclick=()=>reserve(true);
  $('hs-play').onclick=()=>{haptic(8);send({action:state?.playing?'pause':'play'});};
- $('hs-skip').onclick=()=>{haptic(12);send({action:'skip'});};
+ $('hs-skip').onclick=()=>{haptic(12);send({action:'skip',key:state?.current?.key??null});};
  $('hs-guide').onclick=()=>{haptic(6);send({action:'guide',value:'cycle'});};
  for(const b of document.querySelectorAll('[data-mix]'))b.onclick=()=>{const action=b.dataset.mix,value=Math.round(Math.max(0,Math.min(1,(state?.[action]??0)+Number(b.dataset.step)))*10)/10;haptic(6);send({action,value});};
  const meter=(node,value)=>node.replaceChildren(...Array.from({length:5},(_,i)=>el('i',undefined,i<Math.round((value??0)*5)?'on':'')));

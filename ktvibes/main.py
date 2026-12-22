@@ -193,29 +193,56 @@ class LyricChoice(BaseModel):
 
 @app.post("/api/songs/{video_id}/lyrics")
 async def choose_lyrics(video_id: str, choice: LyricChoice):
-    """Save the chosen version; the song on stage switches to it at once."""
-    folder, meta = song_meta(video_id)
+    """Save the chosen version. A song on stage or ready in the queue switches to it as well: `applied` is
+    "stage", "queue" or "saved". While that runs its entry carries `relyric`, so every screen can show progress."""
+    folder, _ = song_meta(video_id)
+    busy = HTTPException(409, "This song is still being prepared. Try again once it's ready.")
+    if state.preparing(video_id):
+        raise busy
+    target = state.loaded(video_id)
     try:
-        chosen = await lyrics.record(choice.id)
-    except Exception as exc:
-        raise lrclib_failed(exc) from exc
-    if not chosen or not lyrics.STAMP.search(chosen.get("syncedLyrics") or ""):
-        raise HTTPException(404, "That lyrics version is no longer available")
-    if state.current and state.current["id"] == video_id:
-        # The song on stage switches right away: time the new lines, then resend lyrics to the TV.
-        lines = lyrics.parse_lrc(chosen["syncedLyrics"])
-        lines = await asyncio.to_thread(worker.timed_lyrics, folder, chosen["syncedLyrics"], stems.path(folder, "vocals"), lines)
-        lyrics.line_starts(lines)
-        if state.current and state.current["id"] == video_id:
-            state.current.update(lyrics=lines, lyrics_rev=state.current.get("lyrics_rev", 0) + 1)
-            state.offset = 0
-            state.lyrics_sent.clear()
+        if target:
+            target.update(relyric=choice.id, relyric_progress=None)
+            await state.broadcast(persist=False)
+        try:
+            chosen = await lyrics.record(choice.id)
+        except Exception as exc:
+            raise lrclib_failed(exc) from exc
+        if not chosen or not lyrics.STAMP.search(chosen.get("syncedLyrics") or ""):
+            raise HTTPException(404, "That lyrics version is no longer available")
+        raw = chosen["syncedLyrics"]
+        if state.preparing(video_id):
+            raise busy
+        target = target or state.loaded(video_id)
+        if target:
+            target["relyric"] = target.get("relyric") or choice.id
+            try:
+                lines = await asyncio.to_thread(worker.timed_lyrics, folder, raw, stems.path(folder, "vocals"), lyrics.parse_lrc(raw),
+                                                worker.reporter(state, target, choice.id, ("relyric", "relyric_progress")))
+                lyrics.line_starts(lines)
+            except Exception as exc:
+                worker.log.exception("Could not time the chosen lyrics for %s", video_id)
+                raise HTTPException(500, "Couldn't time these lyrics to the song. The old ones are still in place.") from exc
+            if target.get("relyric") != choice.id:
+                raise HTTPException(409, "Someone picked other lyrics for this song")
+        folder, meta = song_meta(video_id)  # read again: it may have changed while the words were timed
+        (folder / "lyrics.lrc").write_text(raw, encoding="utf-8")
+        meta["lyrics_identity"] = [meta["artist"], meta["title"]]
+        meta.pop("lyric_offset", None)  # a nudge for other lyrics no longer fits
+        worker.save_meta(folder, meta)
+        applied = "saved"
+        if target:
+            target.update(lyrics=lines, lyrics_rev=target.get("lyrics_rev", 0) + 1, offset=0)
+            if target is state.current:
+                applied, state.offset = "stage", 0
+            elif any(item is target for item in state.upcoming):
+                applied = "queue"
+        return {"saved": choice.id, "applied": applied}
+    finally:
+        if target and target.get("relyric") == choice.id:
+            del target["relyric"]
+            target.pop("relyric_progress", None)
             await state.broadcast()
-    (folder / "lyrics.lrc").write_text(chosen["syncedLyrics"], encoding="utf-8")
-    meta["lyrics_identity"] = [meta["artist"], meta["title"]]
-    meta.pop("lyric_offset", None)  # a nudge for other lyrics no longer fits
-    worker.save_meta(folder, meta)
-    return {"saved": choice.id}
 
 @app.delete("/api/songs/{video_id}")
 async def delete_song(video_id: str):
@@ -286,16 +313,9 @@ async def qr():
 async def websocket(ws: WebSocket):
     await ws.accept()
     role = ws.query_params.get("role", "remote")
-    if role == "tv" and state.player is not None:
-        # Newest TV wins: a reload must not be locked out by its own stale socket.
-        previous = state.player
-        state.disconnect(previous)
-        with suppress(Exception):
-            await previous.send_json({"type": "error", "message": "Another device took over playback."})
-            await previous.close(code=4001)
     state.clients[ws] = role
-    if role == "tv":
-        state.player = ws
+    if role == "tv" and state.player is None:
+        state.player = ws  # a second TV page watches until someone turns its sound on (State.control, "audio")
     await state.broadcast()
     try:
         while True:

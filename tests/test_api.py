@@ -423,13 +423,75 @@ class APITests(unittest.TestCase):
                 remote.send_json({'action': 'react', 'value': '💩'})
                 self.assertEqual(remote.receive_json()['message'], 'Unknown reaction')
 
-    def test_newest_tv_takes_over(self):
+    def test_a_second_tv_page_watches_until_its_sound_is_on(self):
         with self.client.websocket_connect('/ws?role=tv') as old:
-            self.assertEqual(old.receive_json()['type'], 'state')
+            old.receive_json()
+            old.send_json({'action': 'audio', 'value': True})
+            self.assertTrue(old.receive_json()['player_audio'])
             with self.client.websocket_connect('/ws?role=tv') as new:
-                self.assertEqual(new.receive_json()['type'], 'state')
-                self.assertEqual(old.receive_json()['message'], 'Another device took over playback.')
-                self.assertTrue(self.main.state.player is not None)
+                self.assertTrue(new.receive_json()['standby'])
+                seen = old.receive_json()
+                self.assertTrue(seen['player_audio'])  # opening the page changes nothing for the room
+                self.assertNotIn('standby', seen)
+                new.send_json({'action': 'audio', 'value': True})
+                self.assertEqual(old.receive_json(), {'type': 'replaced'})
+                self.assertTrue(old.receive_json()['standby'])
+                seen = new.receive_json()
+                self.assertTrue(seen['player_audio'])
+                self.assertNotIn('standby', seen)
+            # The TV left behind has the stage again once the other is gone, silent until its sound is turned on.
+            old.send_json({'action': 'pause'})
+            seen = old.receive_json()
+            self.assertNotIn('standby', seen)
+            self.assertTrue(seen['player_connected'])
+            self.assertFalse(seen['player_audio'])
+
+    def choose(self, video_id, timed=None):
+        async def record(record_id):
+            return {'id': record_id, 'syncedLyrics': '[00:10.00]New words'}
+        timed = timed or (lambda folder, raw, path, lines, progress: lines)
+        with patch.object(self.main.lyrics, 'record', record), patch.object(self.main.worker, 'timed_lyrics', timed):
+            return self.client.post(f'/api/songs/{video_id}/lyrics', json={'id': 7})
+
+    def song(self, video_id, status, **details):
+        import json
+        folder = Path(self.temp.name) / video_id
+        folder.mkdir()
+        (folder / 'meta.json').write_text(json.dumps({'artist': 'A', 'title': 'T', 'duration': 100}), encoding='utf-8')
+        (folder / 'lyrics.lrc').write_text('[00:10.00]Old words', encoding='utf-8')
+        return {**self.main.state.entry(video_id, 'A', 'T'), 'status': status, 'duration': 100, 'offset': 2,
+                'lyrics': [{'t': 10, 'text': 'Old words'}], **details}
+
+    def test_chosen_lyrics_reach_a_song_ready_in_the_queue(self):
+        item = self.song('aaaaaaaaaaa', 'ready')
+        self.main.state.current = self.song('bbbbbbbbbbb', 'ready')
+        self.main.state.upcoming = [item]
+        during = []
+        def timed(folder, raw, path, lines, progress):
+            during.append(item['relyric'])
+            return lines
+        self.assertEqual(self.choose('aaaaaaaaaaa', timed).json(), {'saved': 7, 'applied': 'queue'})
+        self.assertEqual(item['lyrics'][0]['text'], 'New words')
+        self.assertEqual(item['offset'], 0)
+        self.assertEqual(during, [7])  # screens can show the change under way
+        self.assertNotIn('relyric', item)
+        self.assertEqual(self.choose('bbbbbbbbbbb').json()['applied'], 'stage')
+        self.assertEqual(self.main.state.current['lyrics_rev'], 1)
+
+    def test_lyrics_that_cannot_be_applied_leave_the_old_ones(self):
+        item = self.song('aaaaaaaaaaa', 'ready')
+        self.main.state.upcoming = [item]
+        def broken(*args):
+            raise OSError('unreadable')
+        with self.assertLogs('ktvibes.worker', 'ERROR'):
+            response = self.choose('aaaaaaaaaaa', broken)
+        self.assertEqual(response.status_code, 500)
+        self.assertIn('old ones are still in place', response.json()['detail'])
+        self.assertEqual(item['lyrics'][0]['text'], 'Old words')
+        self.assertNotIn('relyric', item)
+        self.assertIn('Old words', (Path(self.temp.name) / 'aaaaaaaaaaa' / 'lyrics.lrc').read_text(encoding='utf-8'))
+        item['status'] = 'syncing'  # the worker holds the old lyrics and would put them back
+        self.assertEqual(self.choose('aaaaaaaaaaa').status_code, 409)
 
     def test_remote_url_uses_configured_port(self):
         with patch.object(self.main, 'PORT', 9999), patch.dict('os.environ', {'KTVIBES_REMOTE_URL': ''}):
