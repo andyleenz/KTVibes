@@ -25,6 +25,28 @@ class LyricsTests(unittest.TestCase):
         # "Song - Artist" on the artist's own channel, with a remaster tag
         self.assertEqual(parse_title('Numb (Official Music Video) [4K UPGRADE] – Linkin Park', 'Linkin Park'), {'artist': 'Linkin Park', 'title': 'Numb'})
         self.assertEqual(parse_title('Adele - Hello', 'AdeleVEVO'), {'artist': 'Adele', 'title': 'Hello'})
+        for video, channel, artist, title in (
+                ('BIGBANG - LIES(거짓말) M/V', 'BIGBANG', 'BIGBANG', 'LIES(거짓말)'),
+                ("BLACKPINK - '마지막처럼 (AS IF IT'S YOUR LAST)' M/V", 'BLACKPINK', 'BLACKPINK', "마지막처럼 (AS IF IT'S YOUR LAST)"),
+                ('[M/V] SEVENTEEN(세븐틴) - 만세(MANSAE)', 'SEVENTEEN', 'SEVENTEEN(세븐틴)', '만세(MANSAE)'),
+                # The title is quoted, and the channel is the label's.
+                ("BTS (방탄소년단) 'Dynamite' Official MV", 'HYBE LABELS', 'BTS (방탄소년단)', 'Dynamite'),
+                ("NewJeans (뉴진스) 'Ditto' Official MV (side A)", 'HYBE LABELS', 'NewJeans (뉴진스)', 'Ditto'),
+                ("TAEYEON 태연 'Can't Control Myself' MV", 'SMTOWN', 'TAEYEON 태연', "Can't Control Myself"),
+                ("[IU] 'Love poem' Live Clip", '이지금 [IU Official]', 'IU', 'Love poem'),
+                ('T-ARA[티아라] "SUGAR FREE"[슈가프리] M/V ver.1', 'PocketDol Labels', 'T-ARA[티아라]', 'SUGAR FREE'),
+                ('[MV] IU(아이유) _ Blueming(블루밍)', '1theK (원더케이)', 'IU(아이유)', 'Blueming(블루밍)'),
+                ('IU (아이유) _ Good Day (좋은 날) _ MV', '1theK (원더케이)', 'IU (아이유)', 'Good Day (좋은 날)'),
+                ('YOASOBI「怪物」Official Music Video　(YOASOBI - Monster)', 'YOASOBI and Echoes', 'YOASOBI', '怪物'),
+                ('《單車》陳奕迅 Eason Chan [Official MV]', '英皇娛樂 eeg music', '陳奕迅 Eason Chan', '單車'),
+                ('MAYDAY [ Fool ] Official Live Video', '相信音樂BinMusic', 'MAYDAY', 'Fool'),
+                ('【Ado】踊 (Odo)', 'Ado', 'Ado', '踊 (Odo)'),
+                # Quotes and tags that belong to the song.
+                ("Say 'Hello'", 'Someone - Topic', 'Someone', "Say 'Hello'"),
+                ("Journey - Don't Stop Believin' (Official Audio)", 'journeyVEVO', 'Journey', "Don't Stop Believin'"),
+                ('India.Arie - Video', 'indiaarieVEVO', 'India.Arie', 'Video'),
+                ('The Buggles - Video Killed The Radio Star', 'x', 'The Buggles', 'Video Killed The Radio Star')):
+            self.assertEqual(parse_title(video, channel), {'artist': artist, 'title': title})
         self.assertEqual(parse_title('Simple Plan - Perfect // Lyrics'), {'artist': 'Simple Plan', 'title': 'Perfect'})
         self.assertEqual(parse_title('Simple Plan - Perfect (Lyrics) 🎵'), {'artist': 'Simple Plan', 'title': 'Perfect'})
 
@@ -868,14 +890,14 @@ class LyricsMatchTests(unittest.TestCase):
             self.assertEqual(asyncio.run(lyrics.fetch('Adele', 'Hello', 295))['raw'], '')
             self.assertEqual(len(asyncio.run(lyrics.candidates('Adele', 'Hello', 295, exhaustive=True))), 1)  # the picker still offers it
 
-    def test_stranger_only_when_names_can_be_compared(self):
-        from ktvibes.lyrics import stranger
+    def test_another_artist_only_when_names_can_be_compared(self):
+        from ktvibes.lyrics import by_artist
         for ours, theirs in [('周杰倫', 'Jay Chou'), ('周杰倫', '周杰伦'), ('아이유(IU)', 'IU'), ('P!nk', 'Pink'), ('Beyoncé', 'Beyonce'),
                              ('Queen & David Bowie', 'David Bowie'), ('TheWeekndVEVO', 'The Weeknd'), ('Adele', None)]:
-            self.assertFalse(stranger({'artistName': theirs}, ours), (ours, theirs))
-        self.assertFalse(stranger({'artistName': 'Simple Plan'}, 'Lyrics Channel', ('Perfect - Simple Plan',)))
+            self.assertIsNot(by_artist({'artistName': theirs}, ours), False, (ours, theirs))
+        self.assertTrue(by_artist({'artistName': 'Simple Plan'}, 'Lyrics Channel', ('Perfect - Simple Plan',)))
         for ours, theirs in [('Adele', 'Lionel Richie'), ('The Weeknd', 'The Killers'), ('周杰倫', '林俊傑')]:
-            self.assertTrue(stranger({'artistName': theirs}, ours), (ours, theirs))
+            self.assertIs(by_artist({'artistName': theirs}, ours), False, (ours, theirs))
 
     def test_rate_limited_lookup_stops_and_reports(self):
         # LRCLIB's 429 must reach the remote as a wait, not be retried on every search variant
@@ -918,6 +940,42 @@ class LyricsMatchTests(unittest.TestCase):
         self.assertEqual(variants("晴天"), ["晴天"])
         self.assertEqual(variants("周杰倫 Jay Chou"), ["周杰倫 Jay Chou", "周杰倫", "Jay Chou"])
         self.assertEqual(variants("安靜 Silence"), ["安靜 Silence", "安靜", "Silence"])
+
+    def test_album_lyrics_stand_in_for_a_longer_video(self):
+        import httpx
+        from unittest.mock import patch
+        from ktvibes import lyrics
+        def record(id, track, artist, duration, album='Always', text='늦은 밤 비가'):
+            return {'id': id, 'trackName': track, 'artistName': artist, 'albumName': album, 'duration': duration, 'syncedLyrics': f'[00:10.00]{text}'}
+        records = [record(1, '거짓말 거짓말 거짓말', '이적', 273), record(2, '거짓말', 'BIGBANG', 244, 'The Great Live Concert'),
+                   record(3, '거짓말', 'BIGBANG', 230), record(4, '거짓말', 'BIGBANG', 50),
+                   record(6, '거짓말', 'BIGBANG', 244, 'THE BEST OF'), record(7, '거짓말', 'BIGBANG', 229)]
+        class Client:
+            def __init__(self, **kwargs): pass
+            async def __aenter__(self): return self
+            async def __aexit__(self, *args): pass
+            async def get(self, url, params=None):
+                return httpx.Response(404 if url == '/api/get' else 200, json=records, request=httpx.Request('GET', 'https://lrclib.net' + url))
+        with patch('httpx.AsyncClient', Client):
+            # Not another singer's (whose name can't be compared), and the concert recording only after the song.
+            found = asyncio.run(lyrics.candidates('BIGBANG', 'LIES(거짓말)', 295))
+            self.assertEqual([c['id'] for c in found], [3, 7, 6, 2])
+            # Lyrics as long as the video still come first.
+            records.append(record(5, '거짓말', 'BIGBANG', 294))
+            self.assertEqual(asyncio.run(lyrics.candidates('BIGBANG', 'LIES(거짓말)', 295))[0]['id'], 5)
+
+    def test_another_song_by_the_same_artist_is_not_picked(self):
+        from ktvibes.lyrics import other_title, rank, variants
+        lies = variants("LIES(거짓말)")
+        for track in ("Lies", "거짓말", "거짓말 (Lies)", "BIGBANG - LIES M/V", "うそ"):  # another script can't be compared
+            self.assertFalse(other_title({"trackName": track}, lies), track)
+        for track in ("BIGBANG - ‘LAST DANCE’ M/V", "Life Goes On", "하루하루"):
+            self.assertTrue(other_title({"trackName": track}, lies), track)
+        self.assertTrue(other_title({"trackName": "Rain"}, ["I"]))
+        self.assertFalse(other_title({"trackName": "I (feat. Verbal Jint)"}, ["I"]))
+        remix, song = {"trackName": "INVU (Yetsuby Remix)", "duration": 218}, {"trackName": "INVU", "duration": 212}
+        self.assertLess(rank(song, ["INVU"], 218), rank(remix, ["INVU"], 218))
+        self.assertLess(rank(remix, ["INVU (Remix)", "INVU"], 218), rank(song, ["INVU (Remix)", "INVU"], 218))
 
     def test_rank_prefers_title_match_over_duration(self):
         from ktvibes.lyrics import rank
@@ -1026,6 +1084,87 @@ class LyricsMatchTests(unittest.TestCase):
         self.assertEqual(find_shift(lines, soft), 0)
         # So does a song whose later lines would be pushed past the end.
         self.assertEqual(find_shift(lines, energy[:1500]), 0)
+
+    def drifting(self, singing, stamps, moved, scores):
+        """Offsets for lines stamped at `stamps`, found at `moved` with `scores`, over `singing` spans (seconds)."""
+        import numpy as np
+        from ktvibes.lyrics import follow_drift
+        energy = np.zeros(int(150 / .05))
+        for start, end in singing:
+            energy[int(start / .05):int(end / .05)] = 1
+        lines = [{'t': t, 'text': 'la'} for t in stamps]
+        return follow_drift(lines, {index: found for index, found in enumerate(zip(moved, scores))}, energy)
+
+    def test_lyrics_follow_a_video_that_runs_slower(self):
+        stamps = [10.0 + 5 * k for k in range(12)]
+        late = [0, 0, .2, .6, 1, 1.4, 1.8, 2.2, 2.6, 3, 3, 3]
+        # A chorus (lines 5-7) the aligner can't hear is matched to the wrong place, and follows the verses around it.
+        found = [t + by for t, by in zip(stamps, late)]
+        found[5:8] = [36.0, 47.5, 48.0]
+        scores = [.5] * 5 + [.05] * 3 + [.5] * 4
+        offsets = self.drifting([(10, 78)], stamps, found, scores)
+        for offset in offsets[:3]:
+            self.assertAlmostEqual(offset, 0, delta=.3)
+        for offset, by in zip(offsets[5:], late[5:]):
+            self.assertAlmostEqual(offset, by, delta=.5)
+
+    def test_lyrics_move_past_a_break_the_video_adds(self):
+        stamps = [10.0 + 5 * k for k in range(16)]
+        # The last chorus scores low, but its lines agree they are 20 s later, where the singing resumes.
+        found = stamps[:10] + [t + 20 for t in stamps[10:]]
+        offsets = self.drifting([(10, 60), (80, 110)], stamps, found, [.5] * 10 + [.1] * 6)
+        self.assertEqual(offsets, [0] * 10 + [20] * 6)
+
+    def test_wrong_chorus_matches_that_agree_move_nothing(self):
+        stamps = [10.0 + 5 * k for k in range(16)]
+        # The same agreement over lines that are being sung where they are is a repeat of the chorus, not a break.
+        found = stamps[:10] + [t + 20 for t in stamps[10:]]
+        self.assertEqual(self.drifting([(10, 130)], stamps, found, [.5] * 10 + [.1] * 6), [0] * 16)
+        # Nor is a song moved on a few good matches scattered over it.
+        self.assertEqual(self.drifting([(10, 130)], stamps, [t + 9 * (k % 3) for k, t in enumerate(stamps)], [.5] * 16), [0] * 16)
+
+    def test_opening_bracket_is_timed_with_its_word(self):
+        """A quote that opens a line took the time its run of lines began, lighting the line up during earlier ones."""
+        import torch
+        from types import SimpleNamespace
+        from ktvibes import align
+        class Model(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.weight = torch.nn.Parameter(torch.zeros(1))
+            def forward(self, clip):
+                return torch.zeros(1, clip.shape[1] // 100, 1), None
+        # One word a second from 1 s into the clip, at 10 frames a second.
+        spans = lambda emission, words: [[SimpleNamespace(start=10 * n, end=10 * n + 5, score=1.0)] * len(w) for n, w in enumerate(words, 1)]
+        bundle = SimpleNamespace(sample_rate=1000, get_tokenizer=lambda: lambda words: words, get_aligner=lambda: spans)
+        lines = [{'t': 0.4, 'text': 'one two'}, {'t': 3.0, 'text': '「three」'}, {'t': 6.0, 'text': ''}]
+        with unittest.mock.patch.object(align, '_load', lambda: (bundle, Model())):
+            self.assertEqual(align.align(lines, torch.zeros(8000), 1000), {0, 1})
+        self.assertEqual([start for _, start, _ in lines[1]['units'][:2]], [2.9, 2.9])
+
+    def test_moved_stamps_are_kept_only_if_more_lines_are_placed(self):
+        from ktvibes.align import keep_better
+        def song():
+            return [{'t': 1.0, 'text': 'a', 'units': [['a', 1.0, 1.5]]}, {'t': 5.0, 'text': 'b'}, {'t': 9.0, 'text': ''}]
+        for placed, moved in (({0}, False), ({0, 1}, True)):
+            lines = song()
+            def place_all(ends):
+                self.assertEqual(ends, {})
+                for index in placed:
+                    lines[index]['units'] = [['x', 0, 0]]
+                return placed
+            self.assertEqual(keep_better(lines, {0}, [2.0, 2.0, 2.0], place_all), placed)
+            self.assertEqual([line['t'] for line in lines], [3.0, 7.0, 11.0] if moved else [1.0, 5.0, 9.0])
+            if not moved:
+                self.assertEqual(lines, song())
+
+    def test_an_added_break_is_not_sung_through(self):
+        from ktvibes.align import keep_better, split_after
+        lines = [{'t': 1.0, 'text': 'a'}, {'t': 5.0, 'text': 'b'}, {'t': 9.0, 'text': 'c'}]
+        placed = keep_better(lines, {0}, [1.0, 1.0, 21.0], lambda ends: {0, 1, 2} if ends == {1: 10.0} else set())
+        self.assertEqual([(line['t'], line['text']) for line in lines], [(2.0, 'a'), (6.0, 'b'), (10.0, ''), (30.0, 'c')])
+        self.assertEqual(placed, {0, 1, 3})
+        self.assertEqual(split_after([0, 1, 2], {1: 10.0}), [[0, 1], [2]])
 
     def test_a_song_that_fits_is_not_moved_to_a_far_repeat(self):
         import numpy as np

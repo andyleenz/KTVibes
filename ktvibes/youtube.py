@@ -17,18 +17,55 @@ def suggest(query: str) -> list[str]:
     with urllib.request.urlopen(url, timeout=3) as response:
         return [s for s in json.loads(response.read().decode("utf-8", "replace"))[1] if isinstance(s, str) and not NOT_MUSIC.search(s)][:8]
 
+# What a video calls itself rather than its song: "Official MV", "M/V ver.1", "Performance Video (4K)", "가사".
+TAG = (r"(?:official\s+)?(?:music\s+video|m/?v\b|(?:lyrics?|live|performance|dance|special)\s+(?:video|clip)|visuali[sz]er)"
+       r"|official\s+(?:video|audio)|(?:color\s+coded\s+)?lyrics?|가사|歌詞|歌词|뮤직비디오")
+BRACKETED_TAG = re.compile(r"\s*[\[(（【][^\])）】]*(?:official|music video|lyrics?|m/?v\b|audio|4k|hd|hq|remaster(?:ed)?|performance (?:video|ver)"
+                           r"|(?:live|performance) clip|eng sub|官方|歌詞|歌词|가사|뮤직비디오)[^\])）】]*[\])）】]", re.I)
+# A tag ends the title, along with a version or brackets after it: "'Ditto' Official MV (side A)".
+CLOSING_TAG = re.compile(rf"\s*(?:[-–—|｜/_]|//)?\s*(?<![a-z])(?:{TAG})\s*(?:ver\.?\s*\d*)?\s*(?:[\[(（].*)?$", re.I)
+QUOTES = {"'": "'’", "‘": "’'", '"': '"”', "“": "”“\""}
+
+def unquote(name: str) -> str:
+    """A name without the quotes or brackets around the whole of it."""
+    name = name.strip()
+    if len(name) > 2 and (name[-1] in QUOTES.get(name[0], "") or name[0] + name[-1] in ("[]", "【】", "「」", "『』", "《》")):
+        return name[1:-1].strip()
+    return name
+
+def quoted_title(clean: str) -> tuple[str, str] | None:
+    """Artist and title when quotes set the title apart instead of a dash, as Korean, Japanese and Cantonese
+    labels write them: BTS (방탄소년단) 'Dynamite', YOASOBI「アイドル」, 《單車》陳奕迅, Mayday [ Fool ]."""
+    if first := re.match(r"《([^》]+)》\s*(\S.*)", clean):
+        return first[2], first[1]
+    for pattern in (r"(.+?)\s*[「『《]([^」』》]+)[」』》]\s*(?:$|[(（]|[^-–—]+\s[-–—]\s)", r"(.+?)\s*\[ (.+?) \]",
+                    r"(.+?)\s+['‘\"“](.+)['’\"”“]\s*(?:[\[(（][^\])）]*[\])）])?$"):
+        found = re.match(pattern, clean)
+        if found and not re.search(r"\s[-–—｜|_](?:\s|$)", found[1]):
+            return found[1], found[2]
+    return None
+
 def parse_title(title: str, channel: str = "") -> dict:
-    clean = re.sub(r"\s*[\[(（【][^\])）】]*(?:official|music video|lyrics?|mv|audio|4k|hd|hq|remaster(?:ed)?|官方|歌詞|歌词|뮤직비디오)[^\])）】]*[\])）】]", "", title, flags=re.I).strip()
+    clean = BRACKETED_TAG.sub("", title).strip()
     clean = re.sub(r"[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F]", "", clean).strip()  # emoji: "(Lyrics) 🎵"
-    clean = re.sub(r"\s*(?:[-–—|｜]|//)?\s*(?:official\s+)?(?:music\s+video|mv|lyric video|lyrics?)\s*$", "", clean, flags=re.I).strip()
     bracketed = re.match(r"(.+?)\s*【([^】]+)】", clean)
     if bracketed:  # "周杰倫 Jay Chou【晴天 Sunny Day】", even with a trailing "華視偶像劇…片尾曲"
         return {"artist": bracketed[1], "title": bracketed[2]}
-    parts = re.split(r"\s+[-–—｜|]\s+", clean, maxsplit=1)
+    # A song can be called Video or Lyrics: keep a tag that is all there is.
+    untagged = CLOSING_TAG.sub("", clean).strip()
+    if untagged and not re.search(r"\s[-–—｜|]$", untagged):
+        clean = untagged
+    topic = channel.endswith("- Topic")  # these videos are titled with the song alone
     channel = re.sub(r"\s*- Topic$", "", channel)
+    if not topic and (found := quoted_title(clean)):
+        return {"artist": unquote(re.sub(r"\s+M/?V$", "", found[0], flags=re.I)), "title": found[1].strip()}
+    opening = re.match(r"[【\[]([^】\]]+)[】\]]\s*(\S.*)", clean)
+    if opening and same_name(opening[1], channel):  # "【Ado】踊 (Odo)"
+        return {"artist": opening[1], "title": unquote(opening[2])}
+    parts = re.split(r"\s+[-–—｜|_]\s+", clean, maxsplit=1)
     if len(parts) == 2 and channel and same_name(parts[1], channel) and not same_name(parts[0], channel):
         parts.reverse()  # "Numb [4K Upgrade] - Linkin Park" on the Linkin Park channel: title first
-    return {"artist": parts[0] if len(parts) == 2 else channel, "title": parts[-1]}
+    return {"artist": parts[0] if len(parts) == 2 else channel, "title": unquote(parts[-1])}
 
 def same_name(a: str, b: str) -> bool:
     """Loose name match, ignoring case, spaces, punctuation and a "VEVO"/"Official" suffix."""
