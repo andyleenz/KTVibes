@@ -1,7 +1,7 @@
-import {$,el,connect,api,clock,throttle,prepLabel,syncRanges,REDUCED,thumbnail,newSongs,GUIDE_BADGES,prepStatus} from './shared.js';
+import {$,el,connect,api,clock,throttle,prepLabel,syncRanges,REDUCED,thumbnail,newSongs,GUIDE_BADGES,prepStatus,keepPrevShown,activeLineSet} from './shared.js';
 const music=$('instrumental'),voice=$('vocals'),video=$('backdrop');
 video.muted=true;
-let breather=0,guide,state,lyrics=[],firstLine=-1,stemGain=1,currentKey=null,context,musicGain,voiceGain,shifter,enabled=false,activeLine=-1,starting=false,generation=0,lastReport=0,seekTo=null,serverSkew=0,buffering=false,videoStarting=false,lyricsPositioned=false,lastSeek=0,shownPair='',fitKey='';
+let breather=0,guide,state,lyrics=[],firstLine=-1,stemGain=1,currentKey=null,context,musicGain,voiceGain,shifter,enabled=false,activeLine=-1,lastActiveKey='',lastActiveSet=[],starting=false,generation=0,lastReport=0,seekTo=null,serverSkew=0,buffering=false,videoStarting=false,lyricsPositioned=false,lastSeek=0,shownPair='',fitKey='';
 const error=text=>$('tv-error').textContent=text;
 // This screen remembers its own display settings and restores them each time it (re)connects.
 const SETTINGS='ktvibes.tv-settings',SETTING_KEYS=['lyric_scale','vocal','guide','video_mode','lyric_mode'];let restoring=false;
@@ -81,7 +81,7 @@ function render(next){
  $('tv-bottom').hidden=!state.current;
  if((state.current?.key||null)!==currentKey){
   endScore();  // skipped: the score stays through the breather
-  generation++;music.pause();voice.pause();video.pause();starting=false;buffering=false;videoStarting=false;currentKey=state.current?.key||null;activeLine=-1;relayout();lastSeek=state.seek_id;$('lyrics').replaceChildren();$('lyrics').scrollTo({top:0,behavior:'instant'});error('');
+  generation++;music.pause();voice.pause();video.pause();starting=false;buffering=false;videoStarting=false;currentKey=state.current?.key||null;activeLine=-1;lastActiveKey='';lastActiveSet=[];relayout();lastSeek=state.seek_id;$('lyrics').replaceChildren();$('lyrics').scrollTo({top:0,behavior:'instant'});error('');
   if(state.current){
    const item=state.current;
    video.hidden=!item.video;$('video-shade').hidden=!item.video;
@@ -91,7 +91,7 @@ function render(next){
    showLyrics(item);$('duration').textContent=clock(item.duration);
   }else{lyrics=[];firstLine=-1;video.pause();video.removeAttribute('src');video.load();video.hidden=true;$('video-shade').hidden=true;music.removeAttribute('src');voice.removeAttribute('src');music.load();voice.load();$('elapsed').textContent='0:00';$('duration').textContent='0:00';$('progress').parentElement.style.setProperty('--p',0);}
  }
- else if(state.current&&(state.current.lyrics_rev||0)!==lyricsRev){activeLine=-1;relayout();showLyrics(state.current);}
+ else if(state.current&&(state.current.lyrics_rev||0)!==lyricsRev){activeLine=-1;lastActiveKey='';lastActiveSet=[];relayout();showLyrics(state.current);}
  // A video that finishes downloading after its song has started joins in; frame() brings it into sync.
  if(state.current?.video&&!video.getAttribute('src')){video.src=`/media/${state.current.id}/video.mp4`;video.load();}
  // "Hide video" keeps the plain stage layout; the video element stays loaded so it can come back in sync.
@@ -110,7 +110,7 @@ function render(next){
 let lyricsRev=0,songLyrics=[],splitDone=false,slots=[],wipes=[],counting=null,still=false;  // counting: the line showing count-in dots; still: place the next lines without animating (after a resize)
 const showVideo=()=>!!state?.current?.video&&state.video_mode!=='hide';
 // Place the lyrics from scratch (new song or lyrics, layout, size, guide or window change).
-function relayout(){shownPair='';lyricsPositioned=false;splitDone=false;if(lyrics!==songLyrics){activeLine=-1;placeLyrics(songLyrics);}}
+function relayout(){shownPair='';lyricsPositioned=false;splitDone=false;lastActiveKey='';lastActiveSet=[];if(lyrics!==songLyrics){activeLine=-1;placeLyrics(songLyrics);}}
 // Two-line KTV, like a karaoke machine: lines take turns in a top and a bottom slot, and the next
 // line is always up before it is sung. A line gives its slot to the line after next as soon as the
 // following line starts. Over an instrumental break (GAP), the screen clears once the last line is
@@ -126,8 +126,8 @@ function twoLines(index,time){
  let shown;
  if(index<0)shown=[firstLine,firstLine+1];
  else if(lyrics[index].over!=null)shown=[index-1,index];
- // The previous line keeps its slot until its last word has finished filling.
- else if(index>0&&time<endOf(index-1)&&!breakAfter(index-1))shown=[index-1,index];
+ // The previous line keeps its slot until its last word finishes wiping (plus a brief hold unless the next pair needs it).
+ else if(keepPrevShown(index,time,startOf,endOf,breakAfter,LEAD))shown=[index-1,index];
  // Both halves of a line split to fit stay up together while the second is sung, so the sentence reads as one,
  // unless the next line needs its slot sooner to come up LEAD seconds before it is sung.
  else if(lyrics[index].continues&&time<Math.min(endOf(index),startOf(index+1)-LEAD))shown=[index-1,index];
@@ -378,18 +378,24 @@ function frame(now){
    // The breather hides this panel: wait for layout before measuring a line.
    // Each song starts at the beginning, without inheriting the previous scroll.
    // A backing-vocal line "(…)" is sung over the lead line, so the lead stays lit and centered under it.
-   const leadLine=lines[index]?.over??index,echoing=leadLine!==index;
-   if(!waiting&&(!lyricsPositioned||index!==activeLine)){
-    const firstPosition=!lyricsPositioned;
-    activeLine=index;
+   const leadLine=lines[index]?.over??index;
+   const activeSet=activeLineSet(lines,index,time,endOf,breakAfter),activeKey=activeSet.join();
+   const wipeLine=n=>{const units=lines[n]?.units,wipe=wipes[n],fill=(from,to)=>Math.max(0,Math.min(1,(time-from)/Math.max(.05,to-from)));if(!units||!wipe)return;units.forEach(([,from,to],i)=>wipe.spans[i]?.style.setProperty('--p',fill(from,to)));for(const [rt,from,to] of wipe.rts)rt.style.setProperty('--p',fill(from,to));};
+   if(!waiting&&(!lyricsPositioned||activeKey!==lastActiveKey)){
+    const firstPosition=!lyricsPositioned,scrollChanged=firstPosition||index!==activeLine;
+    // Finish wiping any line that just left the active set (e.g. an overlapping previous line ending).
+    for(const n of lastActiveSet)if(!activeSet.includes(n)&&n<index)wipeLine(n);
+    activeLine=index;lastActiveKey=activeKey;lastActiveSet=activeSet;
     const container=$('lyrics');
-    [...container.children].forEach((line,i)=>{line.classList.toggle('active',i===index||i===leadLine);line.classList.toggle('past',i<leadLine);});
+    [...container.children].forEach((line,i)=>{const on=activeSet.includes(i);line.classList.toggle('active',on);line.classList.toggle('past',i<leadLine&&!on);});
     // Before the first line is sung, keep it centered, ready for the count-in.
-    const line=container.children[leadLine>=0?leadLine:firstLine];
-    if(state.lyric_mode!=='two')container.scrollTo({
-     top:line?Math.max(0,line.offsetTop-container.clientHeight/2+line.clientHeight/2):0,
-     behavior:firstPosition?'instant':'smooth'
-    });
+    if(scrollChanged){
+     const line=container.children[leadLine>=0?leadLine:firstLine];
+     if(state.lyric_mode!=='two')container.scrollTo({
+      top:line?Math.max(0,line.offsetTop-container.clientHeight/2+line.clientHeight/2):0,
+      behavior:firstPosition?'instant':'smooth'
+     });
+    }
     lyricsPositioned=true;
    }
    if(state.lyric_mode==='two'&&!waiting)twoLines(index,time);
@@ -408,13 +414,8 @@ function frame(now){
    if(counting&&counting!==dotted)counting.dataset.dots='';
    if(dotted&&dotted.dataset.dots!==dots)dotted.dataset.dots=dots;
    counting=dotted;
-   // KTV wipe: each character/word fills left to right over its sung interval.
-   for(const n of echoing?[leadLine,index]:[index]){
-    const units=lines[n]?.units,wipe=wipes[n],fill=(from,to)=>Math.max(0,Math.min(1,(time-from)/Math.max(.05,to-from)));
-    if(!units||!wipe)continue;
-    units.forEach(([,from,to],i)=>wipe.spans[i]?.style.setProperty('--p',fill(from,to)));
-    for(const [rt,from,to] of wipe.rts)rt.style.setProperty('--p',fill(from,to));
-   }
+   // KTV wipe: each active character/word fills left to right independently over its sung interval.
+   for(const n of activeSet)wipeLine(n);
    $('elapsed').textContent=clock(music.currentTime);$('progress').parentElement.style.setProperty('--p',Math.min(1,music.currentTime/(state.current.duration||1)));
    if(classic()&&state.current.music_end&&!music.paused&&music.currentTime>=state.current.music_end)finish();
    if(now-lastReport>2000&&!music.paused){lastReport=now;send({action:'progress',key:currentKey,position:music.currentTime});}
