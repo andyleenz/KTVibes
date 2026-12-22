@@ -367,6 +367,17 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
         await state.control({'action': 'theme', 'value': 'classic'})
         self.assertEqual(state.room_ends, 1000.0 + 61 * 60)  # a fresh 30 minutes
 
+    async def test_video_download_choice_survives_restart(self):
+        with tempfile.TemporaryDirectory() as temp:
+            state, again = State(), State()
+            state.path = Path(temp) / 'queue.json'
+            self.assertEqual(state.snapshot()['video_download'], 'on')
+            await state.control({'action': 'video_download', 'value': 'off'})
+            again.restore(state.path)
+            self.assertEqual(again.snapshot()['video_download'], 'off')
+            with self.assertRaises(ValueError):
+                await again.control({'action': 'video_download', 'value': 'maybe'})
+
     async def test_theme_and_room_time_survive_restart(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / 'queue.json'
@@ -522,6 +533,36 @@ class WorkerRunTests(unittest.IsolatedAsyncioTestCase):
                 await until(lambda: first['video'] and second['video'])
             finally:
                 release.set()
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+
+    async def test_no_video_is_downloaded_when_turned_off(self):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, Mock, patch
+        from ktvibes import worker
+        state = State()
+        state.video_download = 'off'
+        fetch_video = Mock(return_value=None)
+        with tempfile.TemporaryDirectory() as temp, \
+             patch.object(worker, 'warm_models'), \
+             patch.object(worker, 'fetch_video', fetch_video), \
+             patch.object(worker.stems, 'ready', lambda folder: True), \
+             patch.object(worker.sf, 'info', lambda path: SimpleNamespace(duration=100)), \
+             patch.object(worker.lyrics, 'fetch', AsyncMock(return_value={'raw': '', 'lines': []})):
+            saved = Path(temp) / 'bbbbbbbbbbb'
+            saved.mkdir()
+            (saved / 'video.mp4').touch()
+            task = asyncio.create_task(worker.run(state, Path(temp)))
+            try:
+                new = await state.add('aaaaaaaaaaa', 'A', 'New')
+                old = await state.add('bbbbbbbbbbb', 'B', 'Has a video')
+                async with asyncio.timeout(5):
+                    while old['status'] != 'ready':
+                        await asyncio.sleep(.01)
+                self.assertEqual((new['video'], old['video']), (False, True))
+                fetch_video.assert_not_called()
+            finally:
                 task.cancel()
                 with self.assertRaises(asyncio.CancelledError):
                     await task

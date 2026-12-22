@@ -439,6 +439,7 @@ const pct=v=>`${Math.round(v*100)}%`,signed=(v,digits=0)=>`${v>0?'+':v<0?'−':'
  offset:v=>['⇆','Lyric timing',`${signed(v,1)}s`,[.5,.5+Math.max(-.5,Math.min(.5,v/10))]],
  lyric_scale:v=>['Aa','Lyric size',pct(v),[0,(v-0.6)/1.9]],
  video_mode:v=>['▣','Video',{show:'Shown',blur:'Blurred',hide:'Hidden'}[v]],
+ video_download:v=>['⇣','Video downloads',{on:'On',off:'Off'}[v]],
  lyric_mode:v=>['≡','Lyrics',{scroll:'Scrolling',two:'Two lines',off:'Hidden'}[v]]};
 let shown=null;
 function showChanges(s){
@@ -478,7 +479,7 @@ function showQueueChange(s){
  }
 }
 // Classic names each notice the way the machine does.
-const KO_NAMES={Music:'반주',Vocals:'음성',Speed:'템포',Key:'키','Lyric timing':'싱크','Lyric size':'가사 크기',Video:'영상',Lyrics:'가사',Pronunciation:'가이드',Queued:'예약',Removed:'취소','Couldn’t prepare':'오류','Ready to sing':'준비 완료'};
+const KO_NAMES={Music:'반주',Vocals:'음성',Speed:'템포',Key:'키','Lyric timing':'싱크','Lyric size':'가사 크기',Video:'영상','Video downloads':'영상 다운로드',Lyrics:'가사',Pronunciation:'가이드',Queued:'예약',Removed:'취소','Couldn’t prepare':'오류','Ready to sing':'준비 완료'};
 // Springs in, pulses the icon on each further change while visible, then shrinks away.
 function showBadge(icon,name,value,range,hold=1600){
  const osd=$('guide-badge'),meter=$('osd-meter'),visible=!osd.hidden&&!osd.classList.contains('out');

@@ -4,6 +4,9 @@ Notable changes to KTVibes. To get the latest version, see [Updating](README.md#
 
 ## [Unreleased]
 
+### Added
+- Download videos, in the remote's settings under Screen: turn it off to skip music videos for new songs on a slow connection. Videos already downloaded still play. The choice is kept across restarts. *(Suggested by [Felix Kaspar](https://github.com/LaserKaspar).)*
+
 ### Changed
 - Changing a song's lyrics shows what is happening. The version you tap reports its progress while the words are timed, then whether it is on the TV, ready for the song's turn or saved for later; a failure says why and leaves the old lyrics in place. The TV announces the change too.
 - A song no longer waits for its video. It starts once the audio and lyrics are ready, and the video joins in when it has downloaded. The next song is prepared meanwhile.

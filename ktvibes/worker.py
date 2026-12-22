@@ -143,7 +143,7 @@ async def prepare(state, cache: Path, background: set):
     async def next_video(video_id, folder):
         # One at a time, so videos for a long queue don't crowd out the audio the next song needs.
         async with one_video:
-            if state.queued(video_id):
+            if state.queued(video_id) and state.video_download == "on":  # either may have changed during the wait
                 return await asyncio.to_thread(fetch_video, video_id, folder)
     while True:
         state.wake.clear()
@@ -164,7 +164,7 @@ async def prepare(state, cache: Path, background: set):
             identity = [item["artist"], item["title"]]
             same = meta.get("lyrics_identity") == identity
             # The (larger, optional) video downloads alongside, and may land after the song has started.
-            if not (folder / "video.mp4").is_file():
+            if state.video_download == "on" and not (folder / "video.mp4").is_file():
                 video = videos.get(item["id"])
                 if video is None or video.done():
                     video = videos[item["id"]] = start(next_video(item["id"], folder))
