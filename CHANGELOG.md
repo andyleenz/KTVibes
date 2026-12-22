@@ -23,6 +23,9 @@ Notable changes to KTVibes. To get the latest version, see [Updating](README.md#
 - If a song's audio fails to load, the TV tries once more and then skips it, instead of stopping there.
 - Lyrics no longer start during a music video's silent intro when the song is then sung without pauses, as in BIGBANG's Lies. Saved songs are timed again the next time they are queued. *(Reported by [Taeyoung Park](https://github.com/simplegggg1).)*
 - Lyrics follow a music video that runs slower than the album version or adds a break before a chorus, instead of showing early from there on. *(Example from [Taeyoung Park](https://github.com/simplegggg1).)*
+- Songs are recognised in video titles without a dash, such as BTS (방탄소년단) 'Dynamite' Official MV, YOASOBI「アイドル」 or 《單車》陳奕迅, instead of being looked up under the record label's name. Tags such as M/V and Performance Video no longer end up in the title. *(M/V reported by [Taeyoung Park](https://github.com/simplegggg1).)*
+- A music video more than 10 seconds longer than the album track gets the album's lyrics, timed to the video, instead of none.
+- A song no longer gets the lyrics of a different song by the same artist, or of a remix or live version when the song's own are there. The lyrics picker still lists other songs, last.
 
 ## [0.9.3] - 2026-12-21
 

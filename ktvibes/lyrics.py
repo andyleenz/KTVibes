@@ -586,9 +586,16 @@ def native(candidate: dict, want: str | None = None) -> bool:
     found = script(candidate.get("syncedLyrics") or "")
     return found == want if want else found != "latin"
 
+VERSION = re.compile(r"\b(?:re-?mix|live|acoustic|sped up|slowed|cover|demo|instrumental|inst|karaoke)\b", re.I)
+
+LIVE_ALBUM = re.compile(r"\b(?:concert|tour|live (?:at|in|from|cd|album))\b|콘서트", re.I)
+
 def rank(candidate: dict, titles: list[str], duration: float, want: str | None = None) -> tuple:
     track = candidate.get("trackName", "").casefold()
-    return (not any(t.casefold() in track for t in titles), "instrumental" in track, want is not None and not native(candidate, want),
+    live = LIVE_ALBUM.search(candidate.get("albumName") or "") is not None
+    asked = {word.casefold() for t in titles for word in VERSION.findall(t)}
+    # A remix or live take can be nearer in length than the song itself, but its times are its own.
+    return (not any(t.casefold() in track for t in titles), bool({word.casefold() for word in VERSION.findall(track)} - asked) or live, want is not None and not native(candidate, want),
             abs(float(candidate["duration"]) - duration))
 
 FILLER = {"the", "and", "feat", "ft", "dj", "mc"}
@@ -598,14 +605,14 @@ def name_key(name: str) -> str:
     bare = "".join(c for c in unicodedata.normalize("NFKD", name.casefold()) if not unicodedata.combining(c))
     return unicodedata.normalize("NFC", re.sub(r"[\W_]", "", bare))
 
-def stranger(candidate: dict, artist: str, hints: tuple[str, ...] = ()) -> bool:
-    """Whether a record is clearly by someone else. Names in different scripts (周杰倫, Jay Chou) can't be
-    compared, so they pass; so does a record whose artist the YouTube title names."""
+def by_artist(candidate: dict, artist: str, hints: tuple[str, ...] = ()) -> bool | None:
+    """Whether a record is by this artist, or one the YouTube title names. None when there is no telling:
+    names in different scripts (周杰倫, Jay Chou) can't be compared."""
     theirs = candidate.get("artistName") or ""
     if not name_key(theirs) or not name_key(artist):
-        return False
+        return None
     if any(re.search(rf"(?<!\w){re.escape(theirs.casefold())}(?!\w)", hint.casefold()) for hint in hints):
-        return False
+        return True
     comparable = False
     for a in variants(artist):
         for b in variants(theirs):
@@ -616,6 +623,24 @@ def stranger(candidate: dict, artist: str, hints: tuple[str, ...] = ()) -> bool:
             shared = set(re.findall(r"\w{2,}", a.casefold())) & set(re.findall(r"\w{2,}", b.casefold())) - FILLER
             # Simplified and traditional forms, or P!nk and Pink, differ by a character.
             if shared or x == y or difflib.SequenceMatcher(None, x, y).ratio() >= (0.75 if script(a) == "latin" else 0.6):
+                return True
+    return False if comparable else None
+
+def other_title(candidate: dict, titles: list[str]) -> bool:
+    """Whether a record is clearly another song, as a search on artist and title words can return: BIGBANG's
+    Last Dance for their Lies. Names in different scripts can't be compared, so they pass."""
+    track = candidate.get("trackName") or ""
+    comparable = False
+    for a in titles:
+        for b in variants(track):
+            x, y = name_key(a), name_key(b)
+            if not x or not y or script(a) != script(b):
+                continue
+            comparable = True
+            short, long = sorted((x, y), key=len)
+            # A short name inside a longer one is chance ("I" in "Rain") unless it stands as a word there.
+            inside = short in long and (len(short) >= 4 or script(a) != "latin" and len(short) >= 2)
+            if inside or re.search(rf"(?<!\w){re.escape(a.casefold())}(?!\w)", b.casefold()) or difflib.SequenceMatcher(None, x, y).ratio() >= 0.7:
                 return False
     return comparable
 
@@ -623,6 +648,12 @@ def fits(candidate: dict, duration: float) -> bool:
     # Some LRCLIB records put untimed text in syncedLyrics; require real timestamps.
     # Music videos often run a few seconds longer than the album track; alignment re-times the lines.
     return bool(STAMP.search(candidate.get("syncedLyrics") or "")) and abs(float(candidate.get("duration") or 0) - duration) <= 10
+
+def album_cut(candidate: dict, duration: float) -> bool:
+    """Lyrics of the album track, for a video longer than it: find_shift and the aligner's second look
+    follow the intro and breaks a video adds, so these beat having none. Under three quarters of
+    the video's length, too much of it would go without lyrics, or the record is only a clip."""
+    return bool(STAMP.search(candidate.get("syncedLyrics") or "")) and 0.75 * duration <= float(candidate.get("duration") or 0) <= duration
 
 def lrclib():
     import httpx
@@ -652,12 +683,13 @@ async def candidates(artist: str, title: str, duration: float, hints: tuple[str,
 async def lookup(artist: str, title: str, duration: float, hints: tuple[str, ...] = (), exhaustive: bool = False) -> tuple[list[dict], bool]:
     """candidates(), and whether LRCLIB cut the search short (its 429), so what was found may lack the song's own version."""
     import httpx
-    artists, titles = variants(artist), variants(title)
+    artists = variants(artist)
+    titles = [name for name in variants(title) if not re.match(r"(?:feat|ft|with|prod)\b", name, re.I)] or [title]
     want = wanted_script(artist, title, *hints)
     found, by_title = [], set()  # by_title: ids only the title search gave, which may be another artist's song
     # Without a language hint, a record with CJK lyrics still suggests romanized ones are a poor second.
-    other = lambda c: c.get("id") in by_title and stranger(c, artist, hints)
-    good = lambda c: fits(c, duration) and not other(c) and (native(c, want) if want else (native(c) or not any(map(native, found))))
+    other = lambda c: other_title(c, titles) or c.get("id") in by_title and by_artist(c, artist, hints) is False
+    good = lambda c: fits(c, duration) and not other(c) and not rank(c, titles, duration)[1] and (native(c, want) if want else (native(c) or not any(map(native, found))))
     async with lrclib() as client:
         for attempt in range(3):  # as below: one slow answer shouldn't cost the song its lyrics
             try:
@@ -696,7 +728,7 @@ async def lookup(artist: str, title: str, duration: float, hints: tuple[str, ...
         # The picker shows every version, so a cut-short list would mislead; the automatic lookup uses what it has.
         if failure and (not found or limited and exhaustive):
             raise failure
-    unique = {c.get("id") or id(c): c for c in found if fits(c, duration)}
+    unique = {c.get("id") or id(c): c for c in found if fits(c, duration) or album_cut(c, duration) and by_artist(c, artist, hints)}
     if not exhaustive:  # the picker still offers them, last, for someone to judge
         unique = {key: c for key, c in unique.items() if not other(c)}
     if not want:
@@ -705,7 +737,15 @@ async def lookup(artist: str, title: str, duration: float, hints: tuple[str, ...
         votes = [script(c.get("syncedLyrics") or "") for c in unique.values()]
         votes = [v for v in votes if v != "latin"]
         want = max(("ko", "zh", "ja"), key=votes.count) if votes else None
-    return sorted(unique.values(), key=lambda c: (other(c), *rank(c, titles, duration, want))), limited
+    def order(candidate):
+        *match, length = rank(candidate, titles, duration, want)
+        if not (fitting := fits(candidate, duration)):
+            # Nearest the video is no guide to an album cut: a concert take filed under a best-of is longer
+            # than the song. The length most records share is the song's.
+            length = -sum(abs(float(c["duration"]) - float(candidate["duration"])) <= 2 for c in unique.values()
+                          if not rank(c, titles, duration, want)[1])
+        return (other(candidate), *match, not fitting, length)
+    return sorted(unique.values(), key=order), limited
 
 async def fetch(artist: str, title: str, duration: float, hints: tuple[str, ...] = ()) -> dict:
     """The best record's lyrics. `partial`: LRCLIB cut the search short, so look again next time."""

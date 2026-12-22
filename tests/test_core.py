@@ -25,6 +25,27 @@ class LyricsTests(unittest.TestCase):
         # "Song - Artist" on the artist's own channel, with a remaster tag
         self.assertEqual(parse_title('Numb (Official Music Video) [4K UPGRADE] – Linkin Park', 'Linkin Park'), {'artist': 'Linkin Park', 'title': 'Numb'})
         self.assertEqual(parse_title('Adele - Hello', 'AdeleVEVO'), {'artist': 'Adele', 'title': 'Hello'})
+        for video, channel, artist, title in (
+                ('BIGBANG - LIES(거짓말) M/V', 'BIGBANG', 'BIGBANG', 'LIES(거짓말)'),
+                ("BLACKPINK - '마지막처럼 (AS IF IT'S YOUR LAST)' M/V", 'BLACKPINK', 'BLACKPINK', "마지막처럼 (AS IF IT'S YOUR LAST)"),
+                ('[M/V] SEVENTEEN(세븐틴) - 만세(MANSAE)', 'SEVENTEEN', 'SEVENTEEN(세븐틴)', '만세(MANSAE)'),
+                # The title is quoted, and the channel is the label's.
+                ("BTS (방탄소년단) 'Dynamite' Official MV", 'HYBE LABELS', 'BTS (방탄소년단)', 'Dynamite'),
+                ("NewJeans (뉴진스) 'Ditto' Official MV (side A)", 'HYBE LABELS', 'NewJeans (뉴진스)', 'Ditto'),
+                ("TAEYEON 태연 'Can't Control Myself' MV", 'SMTOWN', 'TAEYEON 태연', "Can't Control Myself"),
+                ("[IU] 'Love poem' Live Clip", '이지금 [IU Official]', 'IU', 'Love poem'),
+                ('T-ARA[티아라] "SUGAR FREE"[슈가프리] M/V ver.1', 'PocketDol Labels', 'T-ARA[티아라]', 'SUGAR FREE'),
+                ('[MV] IU(아이유) _ Blueming(블루밍)', '1theK (원더케이)', 'IU(아이유)', 'Blueming(블루밍)'),
+                ('YOASOBI「怪物」Official Music Video　(YOASOBI - Monster)', 'YOASOBI and Echoes', 'YOASOBI', '怪物'),
+                ('《單車》陳奕迅 Eason Chan [Official MV]', '英皇娛樂 eeg music', '陳奕迅 Eason Chan', '單車'),
+                ('MAYDAY [ Fool ] Official Live Video', '相信音樂BinMusic', 'MAYDAY', 'Fool'),
+                ('【Ado】踊 (Odo)', 'Ado', 'Ado', '踊 (Odo)'),
+                # Quotes and tags that belong to the song.
+                ("Say 'Hello'", 'Someone - Topic', 'Someone', "Say 'Hello'"),
+                ("Journey - Don't Stop Believin' (Official Audio)", 'journeyVEVO', 'Journey', "Don't Stop Believin'"),
+                ('India.Arie - Video', 'indiaarieVEVO', 'India.Arie', 'Video'),
+                ('The Buggles - Video Killed The Radio Star', 'x', 'The Buggles', 'Video Killed The Radio Star')):
+            self.assertEqual(parse_title(video, channel), {'artist': artist, 'title': title})
         self.assertEqual(parse_title('Simple Plan - Perfect // Lyrics'), {'artist': 'Simple Plan', 'title': 'Perfect'})
         self.assertEqual(parse_title('Simple Plan - Perfect (Lyrics) 🎵'), {'artist': 'Simple Plan', 'title': 'Perfect'})
 
@@ -868,14 +889,14 @@ class LyricsMatchTests(unittest.TestCase):
             self.assertEqual(asyncio.run(lyrics.fetch('Adele', 'Hello', 295))['raw'], '')
             self.assertEqual(len(asyncio.run(lyrics.candidates('Adele', 'Hello', 295, exhaustive=True))), 1)  # the picker still offers it
 
-    def test_stranger_only_when_names_can_be_compared(self):
-        from ktvibes.lyrics import stranger
+    def test_another_artist_only_when_names_can_be_compared(self):
+        from ktvibes.lyrics import by_artist
         for ours, theirs in [('周杰倫', 'Jay Chou'), ('周杰倫', '周杰伦'), ('아이유(IU)', 'IU'), ('P!nk', 'Pink'), ('Beyoncé', 'Beyonce'),
                              ('Queen & David Bowie', 'David Bowie'), ('TheWeekndVEVO', 'The Weeknd'), ('Adele', None)]:
-            self.assertFalse(stranger({'artistName': theirs}, ours), (ours, theirs))
-        self.assertFalse(stranger({'artistName': 'Simple Plan'}, 'Lyrics Channel', ('Perfect - Simple Plan',)))
+            self.assertIsNot(by_artist({'artistName': theirs}, ours), False, (ours, theirs))
+        self.assertTrue(by_artist({'artistName': 'Simple Plan'}, 'Lyrics Channel', ('Perfect - Simple Plan',)))
         for ours, theirs in [('Adele', 'Lionel Richie'), ('The Weeknd', 'The Killers'), ('周杰倫', '林俊傑')]:
-            self.assertTrue(stranger({'artistName': theirs}, ours), (ours, theirs))
+            self.assertIs(by_artist({'artistName': theirs}, ours), False, (ours, theirs))
 
     def test_rate_limited_lookup_stops_and_reports(self):
         # LRCLIB's 429 must reach the remote as a wait, not be retried on every search variant
@@ -918,6 +939,42 @@ class LyricsMatchTests(unittest.TestCase):
         self.assertEqual(variants("晴天"), ["晴天"])
         self.assertEqual(variants("周杰倫 Jay Chou"), ["周杰倫 Jay Chou", "周杰倫", "Jay Chou"])
         self.assertEqual(variants("安靜 Silence"), ["安靜 Silence", "安靜", "Silence"])
+
+    def test_album_lyrics_stand_in_for_a_longer_video(self):
+        import httpx
+        from unittest.mock import patch
+        from ktvibes import lyrics
+        def record(id, track, artist, duration, album='Always', text='늦은 밤 비가'):
+            return {'id': id, 'trackName': track, 'artistName': artist, 'albumName': album, 'duration': duration, 'syncedLyrics': f'[00:10.00]{text}'}
+        records = [record(1, '거짓말 거짓말 거짓말', '이적', 273), record(2, '거짓말', 'BIGBANG', 244, 'The Great Live Concert'),
+                   record(3, '거짓말', 'BIGBANG', 230), record(4, '거짓말', 'BIGBANG', 50),
+                   record(6, '거짓말', 'BIGBANG', 244, 'THE BEST OF'), record(7, '거짓말', 'BIGBANG', 229)]
+        class Client:
+            def __init__(self, **kwargs): pass
+            async def __aenter__(self): return self
+            async def __aexit__(self, *args): pass
+            async def get(self, url, params=None):
+                return httpx.Response(404 if url == '/api/get' else 200, json=records, request=httpx.Request('GET', 'https://lrclib.net' + url))
+        with patch('httpx.AsyncClient', Client):
+            # Not another singer's (whose name can't be compared), and the concert recording only after the song.
+            found = asyncio.run(lyrics.candidates('BIGBANG', 'LIES(거짓말)', 295))
+            self.assertEqual([c['id'] for c in found], [3, 7, 6, 2])
+            # Lyrics as long as the video still come first.
+            records.append(record(5, '거짓말', 'BIGBANG', 294))
+            self.assertEqual(asyncio.run(lyrics.candidates('BIGBANG', 'LIES(거짓말)', 295))[0]['id'], 5)
+
+    def test_another_song_by_the_same_artist_is_not_picked(self):
+        from ktvibes.lyrics import other_title, rank, variants
+        lies = variants("LIES(거짓말)")
+        for track in ("Lies", "거짓말", "거짓말 (Lies)", "BIGBANG - LIES M/V", "うそ"):  # another script can't be compared
+            self.assertFalse(other_title({"trackName": track}, lies), track)
+        for track in ("BIGBANG - ‘LAST DANCE’ M/V", "Life Goes On", "하루하루"):
+            self.assertTrue(other_title({"trackName": track}, lies), track)
+        self.assertTrue(other_title({"trackName": "Rain"}, ["I"]))
+        self.assertFalse(other_title({"trackName": "I (feat. Verbal Jint)"}, ["I"]))
+        remix, song = {"trackName": "INVU (Yetsuby Remix)", "duration": 218}, {"trackName": "INVU", "duration": 212}
+        self.assertLess(rank(song, ["INVU"], 218), rank(remix, ["INVU"], 218))
+        self.assertLess(rank(remix, ["INVU (Remix)", "INVU"], 218), rank(song, ["INVU (Remix)", "INVU"], 218))
 
     def test_rank_prefers_title_match_over_duration(self):
         from ktvibes.lyrics import rank
