@@ -406,6 +406,74 @@ def shift_sections(lines: list[dict], energy, hop: float = 0.05, limit: float = 
         shift_lines(section, shift)
     return moved
 
+def follow_drift(lines: list[dict], found: dict[int, tuple[float, float]], energy, hop: float = 0.05) -> list[float]:
+    """Seconds to move each line by, from where a match against the whole song `found` it: {line: (start, score)}.
+
+    Verses match well, but a layered chorus scores low wherever it is put, right or wrong (BIGBANG's Lies),
+    so only good matches that agree with a neighbour count, and the lines between follow them."""
+    import numpy as np
+    none = [0.0] * len(lines)
+    stamps = np.array([line["t"] for line in lines], dtype=float)
+    energy = np.asarray(energy)
+    if not len(energy) or not found:
+        return none
+    sung = (energy > np.percentile(energy, 95) * 0.15).astype(float)
+
+    def heard(index, offset):
+        """How much of a line is singing if it moves by `offset`."""
+        start = stamps[index] + offset
+        part = sung[max(0, int(start / hop)): int((start + line_end(lines, index) - stamps[index]) / hop)]
+        return float(part.mean()) if len(part) and start >= 0 else 0.0
+
+    order = sorted(found)
+    offset = {index: found[index][0] - stamps[index] for index in order}
+    good = [index for index in order if found[index][1] >= 0.35]
+    good = [index for k, index in enumerate(good)
+            if any(abs(offset[index] - offset[other]) <= 1.5 for other in good[max(0, k - 1):k] + good[k + 1:k + 2])]
+    if len(good) < 4:
+        return none
+    anchors = {index: float(np.median([offset[other] for other in good[max(0, k - 1):k + 2]])) for k, index in enumerate(good)}
+
+    def between(anchors):
+        """Offsets for every line: a small change is spread over the lines between two anchors, a cut or an
+        added break happens at one line, the one that leaves the most singing under the lyrics."""
+        known = sorted(anchors)
+        out = np.interp(stamps, stamps[known], [anchors[index] for index in known])
+        for left, right in zip(known, known[1:]):
+            a, b = anchors[left], anchors[right]
+            if abs(b - a) > 4:
+                inside = [index for index in range(left + 1, right) if lines[index]["text"]]
+                fits = [sum(heard(index, a) for index in inside[:k]) + sum(heard(index, b) for index in inside[k:])
+                        for k in range(len(inside) + 1)]
+                cut = (inside + [right])[max(range(len(fits)), key=lambda k: (round(fits[k], 1), k))]
+                out[left + 1:cut], out[cut:right] = a, b
+        return out
+
+    out = between(anchors)
+    # An added break before a last chorus has no good match after it. Five lines in a row that agree on where
+    # they went are believed only if singing is missing where they are now and there where they would go.
+    k = 0
+    while k < len(order):
+        end = k + 1
+        while end < len(order) and np.ptp([offset[index] for index in order[k:end + 1]]) <= 1.5:
+            end += 1
+        group = order[k:end]
+        shift = float(np.median([offset[index] for index in group]))
+        now = np.mean([heard(index, out[index]) for index in group])
+        if len(group) >= 5 and not set(group) & set(anchors) and np.mean([heard(index, shift) for index in group]) >= max(0.8, now + 0.2):
+            anchors.update(dict.fromkeys(group, shift))
+            k = end
+        else:
+            k += 1
+    out = between(anchors)
+    if np.abs(out).max() < 0.5:
+        return none  # Small offsets are left to per-line alignment.
+    moved = np.maximum.accumulate(stamps + out)
+    # The empty stamp that closes the lyrics may land past the end of the audio; a sung line may not.
+    if moved[order[-1]] >= len(energy) * hop or moved[0] < 0:
+        return none
+    return [round(float(value), 2) for value in moved - stamps]
+
 def shift_lines(lines: list[dict], shift: float) -> list[dict]:
     for line in lines:
         line["t"] = round(max(0.0, line["t"] + shift), 2)

@@ -22,6 +22,7 @@ Notable changes to KTVibes. To get the latest version, see [Updating](README.md#
 - Undoing a removal works even if the song's download was deleted in between.
 - If a song's audio fails to load, the TV tries once more and then skips it, instead of stopping there.
 - Lyrics no longer start during a music video's silent intro when the song is then sung without pauses, as in BIGBANG's Lies. Saved songs are timed again the next time they are queued. *(Reported by [Taeyoung Park](https://github.com/simplegggg1).)*
+- Lyrics follow a music video that runs slower than the album version or adds a break before a chorus, instead of showing early from there on. *(Example from [Taeyoung Park](https://github.com/simplegggg1).)*
 
 ## [0.9.3] - 2026-12-21
 

@@ -1027,6 +1027,68 @@ class LyricsMatchTests(unittest.TestCase):
         # So does a song whose later lines would be pushed past the end.
         self.assertEqual(find_shift(lines, energy[:1500]), 0)
 
+    def drifting(self, singing, stamps, moved, scores):
+        """Offsets for lines stamped at `stamps`, found at `moved` with `scores`, over `singing` spans (seconds)."""
+        import numpy as np
+        from ktvibes.lyrics import follow_drift
+        energy = np.zeros(int(150 / .05))
+        for start, end in singing:
+            energy[int(start / .05):int(end / .05)] = 1
+        lines = [{'t': t, 'text': 'la'} for t in stamps]
+        return follow_drift(lines, {index: found for index, found in enumerate(zip(moved, scores))}, energy)
+
+    def test_lyrics_follow_a_video_that_runs_slower(self):
+        stamps = [10.0 + 5 * k for k in range(12)]
+        late = [0, 0, .2, .6, 1, 1.4, 1.8, 2.2, 2.6, 3, 3, 3]
+        # A chorus (lines 5-7) the aligner can't hear is matched to the wrong place, and follows the verses around it.
+        found = [t + by for t, by in zip(stamps, late)]
+        found[5:8] = [36.0, 47.5, 48.0]
+        scores = [.5] * 5 + [.05] * 3 + [.5] * 4
+        offsets = self.drifting([(10, 78)], stamps, found, scores)
+        for offset in offsets[:3]:
+            self.assertAlmostEqual(offset, 0, delta=.3)
+        for offset, by in zip(offsets[5:], late[5:]):
+            self.assertAlmostEqual(offset, by, delta=.5)
+
+    def test_lyrics_move_past_a_break_the_video_adds(self):
+        stamps = [10.0 + 5 * k for k in range(16)]
+        # The last chorus scores low, but its lines agree they are 20 s later, where the singing resumes.
+        found = stamps[:10] + [t + 20 for t in stamps[10:]]
+        offsets = self.drifting([(10, 60), (80, 110)], stamps, found, [.5] * 10 + [.1] * 6)
+        self.assertEqual(offsets, [0] * 10 + [20] * 6)
+
+    def test_wrong_chorus_matches_that_agree_move_nothing(self):
+        stamps = [10.0 + 5 * k for k in range(16)]
+        # The same agreement over lines that are being sung where they are is a repeat of the chorus, not a break.
+        found = stamps[:10] + [t + 20 for t in stamps[10:]]
+        self.assertEqual(self.drifting([(10, 130)], stamps, found, [.5] * 10 + [.1] * 6), [0] * 16)
+        # Nor is a song moved on a few good matches scattered over it.
+        self.assertEqual(self.drifting([(10, 130)], stamps, [t + 9 * (k % 3) for k, t in enumerate(stamps)], [.5] * 16), [0] * 16)
+
+    def test_moved_stamps_are_kept_only_if_more_lines_are_placed(self):
+        from ktvibes.align import keep_better
+        def song():
+            return [{'t': 1.0, 'text': 'a', 'units': [['a', 1.0, 1.5]]}, {'t': 5.0, 'text': 'b'}, {'t': 9.0, 'text': ''}]
+        for placed, moved in (({0}, False), ({0, 1}, True)):
+            lines = song()
+            def place_all(ends):
+                self.assertEqual(ends, {})
+                for index in placed:
+                    lines[index]['units'] = [['x', 0, 0]]
+                return placed
+            self.assertEqual(keep_better(lines, {0}, [2.0, 2.0, 2.0], place_all), placed)
+            self.assertEqual([line['t'] for line in lines], [3.0, 7.0, 11.0] if moved else [1.0, 5.0, 9.0])
+            if not moved:
+                self.assertEqual(lines, song())
+
+    def test_an_added_break_is_not_sung_through(self):
+        from ktvibes.align import keep_better, split_after
+        lines = [{'t': 1.0, 'text': 'a'}, {'t': 5.0, 'text': 'b'}, {'t': 9.0, 'text': 'c'}]
+        placed = keep_better(lines, {0}, [1.0, 1.0, 21.0], lambda ends: {0, 1, 2} if ends == {1: 10.0} else set())
+        self.assertEqual([(line['t'], line['text']) for line in lines], [(2.0, 'a'), (6.0, 'b'), (10.0, ''), (30.0, 'c')])
+        self.assertEqual(placed, {0, 1, 3})
+        self.assertEqual(split_after([0, 1, 2], {1: 10.0}), [[0, 1], [2]])
+
     def test_a_song_that_fits_is_not_moved_to_a_far_repeat(self):
         import numpy as np
         from ktvibes.lyrics import find_shift
