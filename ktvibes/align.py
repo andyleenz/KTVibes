@@ -168,7 +168,8 @@ def align(lines: list[dict], samples, rate: int, pad: float = 0.4, progress=None
                 if index in context or sum(s.score for word in mine for s in word) / sum(len(word) for word in mine) < MIN_SCORE:
                     continue
                 timed = iter(mine)
-                result, last = [], start
+                # A bracket or quote before the first word goes with it, not with the start of the run.
+                result, last = [], start + mine[0][0].start * seconds - LEAD
                 for unit, letter in zip(units[index], letters[index]):
                     if letter:
                         word = next(timed)

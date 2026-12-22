@@ -23,7 +23,7 @@ TAG = (r"(?:official\s+)?(?:music\s+video|m/?v\b|(?:lyrics?|live|performance|dan
 BRACKETED_TAG = re.compile(r"\s*[\[(（【][^\])）】]*(?:official|music video|lyrics?|m/?v\b|audio|4k|hd|hq|remaster(?:ed)?|performance (?:video|ver)"
                            r"|(?:live|performance) clip|eng sub|官方|歌詞|歌词|가사|뮤직비디오)[^\])）】]*[\])）】]", re.I)
 # A tag ends the title, along with a version or brackets after it: "'Ditto' Official MV (side A)".
-CLOSING_TAG = re.compile(rf"\s*(?:[-–—|｜/]|//)?\s*(?<![a-z])(?:{TAG})\s*(?:ver\.?\s*\d*)?\s*(?:[\[(（].*)?$", re.I)
+CLOSING_TAG = re.compile(rf"\s*(?:[-–—|｜/_]|//)?\s*(?<![a-z])(?:{TAG})\s*(?:ver\.?\s*\d*)?\s*(?:[\[(（].*)?$", re.I)
 QUOTES = {"'": "'’", "‘": "’'", '"': '"”', "“": "”“\""}
 
 def unquote(name: str) -> str:

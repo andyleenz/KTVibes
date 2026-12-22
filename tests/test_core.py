@@ -36,6 +36,7 @@ class LyricsTests(unittest.TestCase):
                 ("[IU] 'Love poem' Live Clip", '이지금 [IU Official]', 'IU', 'Love poem'),
                 ('T-ARA[티아라] "SUGAR FREE"[슈가프리] M/V ver.1', 'PocketDol Labels', 'T-ARA[티아라]', 'SUGAR FREE'),
                 ('[MV] IU(아이유) _ Blueming(블루밍)', '1theK (원더케이)', 'IU(아이유)', 'Blueming(블루밍)'),
+                ('IU (아이유) _ Good Day (좋은 날) _ MV', '1theK (원더케이)', 'IU (아이유)', 'Good Day (좋은 날)'),
                 ('YOASOBI「怪物」Official Music Video　(YOASOBI - Monster)', 'YOASOBI and Echoes', 'YOASOBI', '怪物'),
                 ('《單車》陳奕迅 Eason Chan [Official MV]', '英皇娛樂 eeg music', '陳奕迅 Eason Chan', '單車'),
                 ('MAYDAY [ Fool ] Official Live Video', '相信音樂BinMusic', 'MAYDAY', 'Fool'),
@@ -1121,6 +1122,25 @@ class LyricsMatchTests(unittest.TestCase):
         self.assertEqual(self.drifting([(10, 130)], stamps, found, [.5] * 10 + [.1] * 6), [0] * 16)
         # Nor is a song moved on a few good matches scattered over it.
         self.assertEqual(self.drifting([(10, 130)], stamps, [t + 9 * (k % 3) for k, t in enumerate(stamps)], [.5] * 16), [0] * 16)
+
+    def test_opening_bracket_is_timed_with_its_word(self):
+        """A quote that opens a line took the time its run of lines began, lighting the line up during earlier ones."""
+        import torch
+        from types import SimpleNamespace
+        from ktvibes import align
+        class Model(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.weight = torch.nn.Parameter(torch.zeros(1))
+            def forward(self, clip):
+                return torch.zeros(1, clip.shape[1] // 100, 1), None
+        # One word a second from 1 s into the clip, at 10 frames a second.
+        spans = lambda emission, words: [[SimpleNamespace(start=10 * n, end=10 * n + 5, score=1.0)] * len(w) for n, w in enumerate(words, 1)]
+        bundle = SimpleNamespace(sample_rate=1000, get_tokenizer=lambda: lambda words: words, get_aligner=lambda: spans)
+        lines = [{'t': 0.4, 'text': 'one two'}, {'t': 3.0, 'text': '「three」'}, {'t': 6.0, 'text': ''}]
+        with unittest.mock.patch.object(align, '_load', lambda: (bundle, Model())):
+            self.assertEqual(align.align(lines, torch.zeros(8000), 1000), {0, 1})
+        self.assertEqual([start for _, start, _ in lines[1]['units'][:2]], [2.9, 2.9])
 
     def test_moved_stamps_are_kept_only_if_more_lines_are_placed(self):
         from ktvibes.align import keep_better

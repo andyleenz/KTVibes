@@ -26,6 +26,7 @@ Notable changes to KTVibes. To get the latest version, see [Updating](README.md#
 - Songs are recognised in video titles without a dash, such as BTS (방탄소년단) 'Dynamite' Official MV, YOASOBI「アイドル」 or 《單車》陳奕迅, instead of being looked up under the record label's name. Tags such as M/V and Performance Video no longer end up in the title. *(M/V reported by [Taeyoung Park](https://github.com/simplegggg1).)*
 - A music video more than 10 seconds longer than the album track gets the album's lyrics, timed to the video, instead of none.
 - A song no longer gets the lyrics of a different song by the same artist, or of a remix or live version when the song's own are there. The lyrics picker still lists other songs, last.
+- A line that opens with a bracket or quote, such as 「 or (, no longer lights up while earlier lines are being sung.
 
 ## [0.9.3] - 2026-12-21
 
