@@ -19,14 +19,14 @@ def separate(source, destination, progress=None):
     from .separate import separate as separate_audio
     return separate_audio(source, destination, progress)
 
-def reporter(state, item, step):
-    """Progress callback for worker threads: while `step` is the one on show, record the fraction; broadcast at most twice a second."""
+def reporter(state, item, step, fields=("step", "progress")):
+    """Progress callback for worker threads: while `step` is the one on show (in the entry's first field, the fraction in the second), record the fraction; broadcast at most twice a second."""
     loop, last = asyncio.get_running_loop(), [0.0]
     def report(fraction):
         def apply():
-            if item.get("step") != step:
+            if item.get(fields[0]) != step:
                 return
-            item["progress"] = fraction
+            item[fields[1]] = fraction
             if loop.time() - last[0] >= 0.5:
                 last[0] = loop.time()
                 asyncio.ensure_future(state.broadcast())
@@ -43,10 +43,10 @@ def save_meta(folder: Path, meta: dict):
     temporary.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
     temporary.replace(folder / "meta.json")
 
-def fetch_video(video_id, folder, progress):
+def fetch_video(video_id, folder):
     """Runs alongside the audio work; a missing video only means the stage background."""
     try:
-        youtube.download_video(video_id, folder, progress)
+        youtube.download_video(video_id, folder)
     except Exception:
         log.exception("Video unavailable for %s", video_id)
         return "Video unavailable; using the stage background."
@@ -114,8 +114,37 @@ def warm_models():
         except Exception:
             log.exception("Could not preload the %s model", name)
 
+async def add_video(state, item, folder: Path, video):
+    """Songs don't wait for their video: the TV starts on the stage background and shows it once it lands."""
+    await asyncio.wait({video})  # not `await video`: other entries for this song may share the download
+    if video.cancelled():
+        return
+    if warning := video.result():
+        item["video_warning"] = warning
+    item["video"] = (folder / "video.mp4").is_file()
+    await state.broadcast()
+
 async def run(state, cache: Path):
+    background = set()  # video downloads and what follows them; they outlive their song's preparation, not the server
+    try:
+        await prepare(state, cache, background)
+    finally:
+        for task in list(background):
+            task.cancel()
+
+async def prepare(state, cache: Path, background: set):
+    def start(work):
+        task = asyncio.create_task(work)
+        background.add(task)
+        task.add_done_callback(background.discard)
+        return task
     warming = asyncio.create_task(asyncio.to_thread(warm_models))  # noqa: F841 (held so the task isn't collected)
+    one_video = asyncio.Semaphore(1)
+    async def next_video(video_id, folder):
+        # One at a time, so videos for a long queue don't crowd out the audio the next song needs.
+        async with one_video:
+            if state.queued(video_id) and state.video_download == "on":  # either may have changed during the wait
+                return await asyncio.to_thread(fetch_video, video_id, folder)
     while True:
         state.wake.clear()
         item = next((i for i in state.upcoming if i["status"] == "queued"), None)
@@ -134,12 +163,12 @@ async def run(state, cache: Path):
             meta = songbook.read(meta_path) or {}
             identity = [item["artist"], item["title"]]
             same = meta.get("lyrics_identity") == identity
-            # The (larger, optional) video downloads while the audio is fetched and separated.
-            video = None
-            if not (folder / "video.mp4").is_file():
+            # The (larger, optional) video downloads alongside, and may land after the song has started.
+            if state.video_download == "on" and not (folder / "video.mp4").is_file():
                 video = videos.get(item["id"])
                 if video is None or video.done():
-                    video = videos[item["id"]] = asyncio.ensure_future(asyncio.to_thread(fetch_video, item["id"], folder, reporter(state, item, "video")))
+                    video = videos[item["id"]] = start(next_video(item["id"], folder))
+                start(add_video(state, item, folder, video))
             if not stems.ready(folder):
                 # Songs cached as WAV or FLAC convert in seconds instead of separating again.
                 gain = await asyncio.to_thread(stems.migrate, folder, meta.get("stem_gain"))
@@ -214,15 +243,6 @@ async def run(state, cache: Path):
                 known = meta["song_end"] = [stamps, end] if end else None
             if stamps and known:
                 item["music_end"] = known[1]
-            if video and not video.done():
-                save_meta(folder, meta)  # keep the lyric identity with the LRC even if removed during the wait
-                item["status"], item["step"], item["progress"] = "downloading", "video", 0.0
-                await state.broadcast()
-                while not video.done():
-                    await asyncio.wait({video}, timeout=0.5)
-                    check()
-            if video and (warning := await video):
-                item["video_warning"] = warning
             item["video"] = (folder / "video.mp4").is_file()
             item["offset"] = float(meta.get("lyric_offset") or 0)
             meta.update(duration=item["duration"], artist=item["artist"], title=item["title"])

@@ -257,6 +257,28 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):  # the song was queued again meanwhile
             await state.control({'action': 'undo'})
 
+    async def test_undone_removal_is_prepared_again(self):
+        # Its download may have been deleted between the removal and the undo.
+        state = State()
+        a = await state.add('abcdefghijk', 'A', 'First')
+        await state.add('12345678901', 'B', 'Second')
+        a.update(status='ready', lyrics=[{'t': 1, 'text': 'x'}])
+        state.upcoming.reverse()
+        await state.control({'action': 'remove', 'key': a['key']})
+        await state.control({'action': 'undo'})
+        self.assertEqual((state.upcoming[1]['status'], state.upcoming[1]['lyrics']), ('queued', []))
+
+    async def test_two_phones_skipping_one_song_skip_only_that_song(self):
+        state = State()
+        songs = [await state.add(c * 11, c, c) for c in 'abc']
+        for song in songs:
+            song['status'] = 'ready'
+        state.promote()
+        skip = {'action': 'skip', 'key': songs[0]['key']}
+        await state.control(skip)
+        await state.control(skip)
+        self.assertIs(state.current, songs[1])
+
     async def test_failed_song_can_be_retried(self):
         state = State()
         a = await state.add('abcdefghijk', 'A', 'First')
@@ -344,6 +366,17 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
             await state.control({'action': 'add_time', 'minutes': 10})  # no timer in Default
         await state.control({'action': 'theme', 'value': 'classic'})
         self.assertEqual(state.room_ends, 1000.0 + 61 * 60)  # a fresh 30 minutes
+
+    async def test_video_download_choice_survives_restart(self):
+        with tempfile.TemporaryDirectory() as temp:
+            state, again = State(), State()
+            state.path = Path(temp) / 'queue.json'
+            self.assertEqual(state.snapshot()['video_download'], 'on')
+            await state.control({'action': 'video_download', 'value': 'off'})
+            again.restore(state.path)
+            self.assertEqual(again.snapshot()['video_download'], 'off')
+            with self.assertRaises(ValueError):
+                await again.control({'action': 'video_download', 'value': 'maybe'})
 
     async def test_theme_and_room_time_survive_restart(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -466,6 +499,74 @@ class WorkerRunTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(asyncio.CancelledError):
                     await task
 
+    async def test_a_slow_video_holds_up_neither_its_song_nor_the_next(self):
+        import threading
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from ktvibes import worker
+        release, started = threading.Event(), []
+        def fetch_video(video_id, folder):
+            started.append(video_id)
+            release.wait(10)
+            (folder / 'video.mp4').touch()
+        async def no_lyrics(*args):
+            return {'raw': '', 'lines': []}
+        async def until(done):
+            async with asyncio.timeout(5):
+                while not done():
+                    await asyncio.sleep(.01)
+        state = State()
+        with tempfile.TemporaryDirectory() as temp, \
+             patch.object(worker, 'warm_models'), \
+             patch.object(worker, 'fetch_video', fetch_video), \
+             patch.object(worker.stems, 'ready', lambda folder: True), \
+             patch.object(worker.sf, 'info', lambda path: SimpleNamespace(duration=100)), \
+             patch.object(worker.lyrics, 'fetch', no_lyrics):
+            task = asyncio.create_task(worker.run(state, Path(temp)))
+            try:
+                first = await state.add('aaaaaaaaaaa', 'A', 'First')
+                second = await state.add('bbbbbbbbbbb', 'B', 'Second')
+                await until(lambda: state.current is first and second['status'] == 'ready' and started)
+                self.assertFalse(first['video'])
+                self.assertEqual(started, ['aaaaaaaaaaa'])  # videos download one at a time
+                release.set()
+                await until(lambda: first['video'] and second['video'])
+            finally:
+                release.set()
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+
+    async def test_no_video_is_downloaded_when_turned_off(self):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, Mock, patch
+        from ktvibes import worker
+        state = State()
+        state.video_download = 'off'
+        fetch_video = Mock(return_value=None)
+        with tempfile.TemporaryDirectory() as temp, \
+             patch.object(worker, 'warm_models'), \
+             patch.object(worker, 'fetch_video', fetch_video), \
+             patch.object(worker.stems, 'ready', lambda folder: True), \
+             patch.object(worker.sf, 'info', lambda path: SimpleNamespace(duration=100)), \
+             patch.object(worker.lyrics, 'fetch', AsyncMock(return_value={'raw': '', 'lines': []})):
+            saved = Path(temp) / 'bbbbbbbbbbb'
+            saved.mkdir()
+            (saved / 'video.mp4').touch()
+            task = asyncio.create_task(worker.run(state, Path(temp)))
+            try:
+                new = await state.add('aaaaaaaaaaa', 'A', 'New')
+                old = await state.add('bbbbbbbbbbb', 'B', 'Has a video')
+                async with asyncio.timeout(5):
+                    while old['status'] != 'ready':
+                        await asyncio.sleep(.01)
+                self.assertEqual((new['video'], old['video']), (False, True))
+                fetch_video.assert_not_called()
+            finally:
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+
     async def test_removed_song_stops_holding_up_the_queue(self):
         import tempfile, threading
         from pathlib import Path
@@ -473,14 +574,17 @@ class WorkerRunTests(unittest.IsolatedAsyncioTestCase):
         from unittest.mock import patch
         from ktvibes import worker
         release = threading.Event()
-        def fetch_video(video_id, folder, progress):
-            if video_id == 'aaaaaaaaaaa':
-                release.wait(10)  # a slow download that outlives its song's place in the queue
+        def timed(folder, raw, path, lines, progress):
+            if folder.name == 'aaaaaaaaaaa':
+                release.wait(2)  # slow work that outlives its song's place in the queue
+            return lines
         async def no_lyrics(*args):
-            return {'raw': '', 'lines': []}
+            return {'raw': '[00:01]x', 'lines': [{'t': 1, 'text': 'x'}]}
         state = State()
         with tempfile.TemporaryDirectory() as temp, \
-             patch.object(worker, 'fetch_video', fetch_video), \
+             patch.object(worker, 'warm_models'), \
+             patch.object(worker, 'fetch_video', lambda *args: None), \
+             patch.object(worker, 'timed_lyrics', timed), \
              patch.object(worker.stems, 'ready', lambda folder: True), \
              patch.object(worker.sf, 'info', lambda path: SimpleNamespace(duration=100)), \
              patch.object(worker.lyrics, 'fetch', no_lyrics):
@@ -488,18 +592,18 @@ class WorkerRunTests(unittest.IsolatedAsyncioTestCase):
             try:
                 slow = await state.add('aaaaaaaaaaa', 'A', 'Slow')
                 for _ in range(50):
-                    if slow.get('step') == 'video':
+                    if slow.get('step') == 'timing':
                         break
                     await asyncio.sleep(0.05)
-                self.assertEqual(slow.get('step'), 'video')
+                self.assertEqual(slow.get('step'), 'timing')
                 await state.control({'action': 'remove', 'key': slow['key']})
+                release.set()
                 nxt = await state.add('bbbbbbbbbbb', 'B', 'Next')
                 for _ in range(60):
                     if state.current is nxt:
                         break
                     await asyncio.sleep(0.05)
                 self.assertIs(state.current, nxt)
-                self.assertFalse(release.is_set())
                 # Undoing the removal prepares it again rather than leaving it half done.
                 self.assertEqual(slow['status'], 'queued')
             finally:
@@ -730,6 +834,48 @@ class LyricsMatchTests(unittest.TestCase):
         with patch('httpx.AsyncClient', Client):
             result = asyncio.run(lyrics.fetch('周杰倫', '一路向北', 301.2))
         self.assertEqual(result['lines'], [{'t': 20.0, 'text': '後視鏡裏的世界'}])
+
+    def lrclib(self, answer):
+        """Patches the LRCLIB client: answer(path, params) gives (status, json), or raises."""
+        from unittest.mock import patch
+        import httpx
+        from ktvibes import lyrics
+        def handle(request):
+            status, body = answer(request.url.path, dict(request.url.params))
+            return httpx.Response(status, json=body)
+        return patch.object(lyrics, 'lrclib', lambda: httpx.AsyncClient(base_url='https://lrclib.net', transport=httpx.MockTransport(handle)))
+
+    def test_one_lookup_timeout_does_not_lose_the_lyrics(self):
+        from unittest.mock import AsyncMock, patch
+        import httpx
+        from ktvibes import lyrics
+        calls = []
+        def answer(path, params):
+            calls.append(path)
+            if len(calls) == 1:
+                raise httpx.ReadTimeout('slow')
+            return 200, {'id': 1, 'trackName': 'Hello', 'artistName': 'Adele', 'duration': 295, 'syncedLyrics': '[00:05.00]Hello'}
+        with self.lrclib(answer), patch.object(lyrics.asyncio, 'sleep', AsyncMock()):
+            self.assertEqual(asyncio.run(lyrics.fetch('Adele', 'Hello', 295))['raw'], '[00:05.00]Hello')
+        self.assertEqual(calls, ['/api/get', '/api/get'])
+
+    def test_title_search_does_not_take_another_artists_song(self):
+        from ktvibes import lyrics
+        theirs = {'id': 1, 'trackName': 'Hello', 'artistName': 'Lionel Richie', 'duration': 295, 'syncedLyrics': '[00:05.00]Is it me'}
+        def answer(path, params):
+            return (404, {}) if path == '/api/get' else (200, [theirs] if set(params) == {'track_name'} else [])
+        with self.lrclib(answer):
+            self.assertEqual(asyncio.run(lyrics.fetch('Adele', 'Hello', 295))['raw'], '')
+            self.assertEqual(len(asyncio.run(lyrics.candidates('Adele', 'Hello', 295, exhaustive=True))), 1)  # the picker still offers it
+
+    def test_stranger_only_when_names_can_be_compared(self):
+        from ktvibes.lyrics import stranger
+        for ours, theirs in [('周杰倫', 'Jay Chou'), ('周杰倫', '周杰伦'), ('아이유(IU)', 'IU'), ('P!nk', 'Pink'), ('Beyoncé', 'Beyonce'),
+                             ('Queen & David Bowie', 'David Bowie'), ('TheWeekndVEVO', 'The Weeknd'), ('Adele', None)]:
+            self.assertFalse(stranger({'artistName': theirs}, ours), (ours, theirs))
+        self.assertFalse(stranger({'artistName': 'Simple Plan'}, 'Lyrics Channel', ('Perfect - Simple Plan',)))
+        for ours, theirs in [('Adele', 'Lionel Richie'), ('The Weeknd', 'The Killers'), ('周杰倫', '林俊傑')]:
+            self.assertTrue(stranger({'artistName': theirs}, ours), (ours, theirs))
 
     def test_rate_limited_lookup_stops_and_reports(self):
         # LRCLIB's 429 must reach the remote as a wait, not be retried on every search variant

@@ -9,7 +9,8 @@ import uuid
 from . import songbook
 from .lyrics import GUIDE_SLOTS, cantonese
 
-DISPLAY = {"video_mode": ("show", "blur", "hide"), "lyric_mode": ("two", "scroll", "off"), "theme": ("default", "classic")}
+DISPLAY = {"video_mode": ("show", "blur", "hide"), "lyric_mode": ("two", "scroll", "off"), "theme": ("default", "classic"),
+           "video_download": ("on", "off")}
 def following(options, current):
     """The option after `current`, wrapping round: what a "cycle" control switches to."""
     return options[(options.index(current) + 1) % len(options)]
@@ -45,6 +46,7 @@ class State:
         self.guide = "latin"  # one of GUIDES, shown above the lyrics
         self.lyric_scale = 1.5
         self.video_mode = "show"  # show | blur | hide: blur suits lyric videos, whose own lyrics clash
+        self.video_download = "on"  # on | off: off saves a slow connection; videos already downloaded still play
         self.lyric_mode = "two"  # two (classic two-line KTV) | scroll | off
         self.theme = "default"  # default | classic (Korean noraebang look, with a room timer)
         self.room_ends = None  # unix time a Classic room's singing time runs out
@@ -62,7 +64,7 @@ class State:
         self.undo = None  # the last removal, for the remote's Undo toast
         self.saved_at = 0.0
         self.build = ""  # fingerprint of the web app files; open pages reload when it changes
-        self.lyrics_sent = {}  # TV socket -> key of the song whose lyrics it already has
+        self.lyrics_sent = {}  # TV socket -> (song key, lyrics_rev) of the lyrics it already has
 
     def guides(self):
         """Guide modes with something to show for the current song (all of them when idle)."""
@@ -78,7 +80,7 @@ class State:
         """Lyrics are large and only the TV draws them, so broadcasts leave them out (see broadcast)."""
         brief = lambda item: item if lyrics or item is None else {k: v for k, v in item.items() if k != "lyrics"}
         return {"current": brief(self.current), "upcoming": [brief(i) for i in self.upcoming], "playing": self.playing,
-                "offset": self.offset, "vocal": self.vocal, "music": self.music, "guide": self.guide, "guides": self.guides(), "lyric_scale": self.lyric_scale, "video_mode": self.video_mode, "lyric_mode": self.lyric_mode, "theme": self.theme, "room_ends": self.room_ends, "time_up": self.time_up(), "speed": self.speed, "key": self.key, "seek_id": self.seek_id, "position": self.position,
+                "offset": self.offset, "vocal": self.vocal, "music": self.music, "guide": self.guide, "guides": self.guides(), "lyric_scale": self.lyric_scale, "video_mode": self.video_mode, "video_download": self.video_download, "lyric_mode": self.lyric_mode, "theme": self.theme, "room_ends": self.room_ends, "time_up": self.time_up(), "speed": self.speed, "key": self.key, "seek_id": self.seek_id, "position": self.position,
                 "transition_until": self.transition_until, "server_time": time.time(),
                 "player_connected": self.player is not None, "player_audio": self.player is not None and self.audio,
                 "revision": self.revision, "build": self.build}
@@ -93,6 +95,7 @@ class State:
         # Before play history existed, fall back to whatever seed() knows (e.g. cache timestamps).
         self.played = saved["played"] if isinstance(saved.get("played"), dict) else seed()
         self.theme = saved.get("theme") if saved.get("theme") in DISPLAY["theme"] else "default"
+        self.video_download = "off" if saved.get("video_download") == "off" else "on"
         self.room_ends = float(saved["room_ends"]) if self.theme == "classic" and isinstance(saved.get("room_ends"), (int, float)) else None
         entries = saved.get("upcoming", [])
         if saved.get("current"):
@@ -110,7 +113,7 @@ class State:
         brief = lambda i: {"id": i["id"], "artist": i["artist"], "title": i["title"]}
         data = {"current": self.current and {**brief(self.current), "position": self.position},
                 "upcoming": [brief(i) for i in self.upcoming if i["status"] != "error"], "played": self.played,
-                "theme": self.theme, "room_ends": self.room_ends}
+                "theme": self.theme, "room_ends": self.room_ends, "video_download": self.video_download}
         temporary = self.path.with_suffix(".tmp")
         temporary.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
         temporary.replace(self.path)
@@ -125,14 +128,18 @@ class State:
                 except OSError:
                     pass  # a full disk should not stop the party
             message = {"type": "state", **self.snapshot(lyrics=False)}
-            key = self.current and self.current["key"]
+            current, lines = self.current, self.current and self.current.get("lyrics", [])
+            version = current and (current["key"], current.get("lyrics_rev", 0))
             async def deliver(ws):
-                # A TV gets the current song's lyrics once per song (and again after reconnecting).
+                # A TV gets the current song's lyrics once per version (and again after reconnecting).
                 out = message
-                if key and self.clients.get(ws) == "tv" and self.lyrics_sent.get(ws) != key:
-                    out = {**message, "current": {**message["current"], "lyrics": self.current["lyrics"]}}
+                if self.clients.get(ws) == "tv":
+                    if version and self.lyrics_sent.get(ws) != version:
+                        out = {**message, "current": {**message["current"], "lyrics": lines}}
+                    if ws is not self.player:
+                        out = {**out, "standby": True}  # another TV has the stage; this page only watches
                 if await self.send(ws, out):
-                    self.lyrics_sent[ws] = key
+                    self.lyrics_sent[ws] = version
             await asyncio.gather(*(deliver(ws) for ws in list(self.clients)))
 
     async def send(self, ws, message):
@@ -148,7 +155,8 @@ class State:
         self.clients.pop(ws, None)
         self.lyrics_sent.pop(ws, None)
         if self.player is ws:
-            self.player = None
+            # Another TV page that was only watching (such as this one, reloaded) steps in, silent until its sound is on.
+            self.player = next((c for c, role in self.clients.items() if role == "tv"), None)
             self.audio = False
 
     def advance(self, scored=False):
@@ -210,7 +218,11 @@ class State:
             raise ValueError("Nothing to undo")
         if self.queued(undo["item"]["id"]):
             raise ValueError("That song is already in the queue")
-        self.upcoming.insert(min(undo["index"], len(self.upcoming)), undo["item"])
+        item = undo["item"]
+        if item["status"] == "ready":
+            # Its download may have been deleted meanwhile; preparing it again is quick when it wasn't.
+            item.update(status="queued", step=None, progress=None, lyrics=[])
+        self.upcoming.insert(min(undo["index"], len(self.upcoming)), item)
 
     def waiting(self, video_id):
         """The queued entry for this song, unless it failed."""
@@ -219,6 +231,17 @@ class State:
     def queued(self, video_id):
         on_stage = self.current and self.current["id"] == video_id and self.current["status"] != "error"
         return bool(on_stage or self.waiting(video_id))
+
+    def loaded(self, video_id):
+        """This song's entry on stage or ready in the queue: one already holding its lyrics."""
+        if self.current and self.current["id"] == video_id:
+            return self.current
+        item = self.waiting(video_id)
+        return item if item and item["status"] == "ready" else None
+
+    def preparing(self, video_id):
+        item = self.waiting(video_id)
+        return bool(item and item["status"] not in ("queued", "ready"))
 
     async def add(self, video_id, artist, title, front=False, **details):
         """Queue a song at the end, or at the front to sing it next. `details` (a songbook number) go out with it."""
@@ -250,6 +273,8 @@ class State:
         if action in ("ended", "progress"):
             if sender is not self.player or not self.current or message.get("key") != self.current["key"]:
                 return
+        if action == "skip" and "key" in message and message["key"] != (self.current and self.current["key"]):
+            return  # two phones skipped the same song: the second must not skip the next one
         if action == "react":
             # A cheer goes straight to the TV and changes nothing, so there is nothing to save or broadcast.
             if message.get("value") not in REACTIONS:
@@ -284,9 +309,17 @@ class State:
         elif action == "undo":
             self.take_back()
         elif action == "audio":
+            on = message.get("value") is True
             if sender is not self.player:
-                return
-            self.audio = message.get("value") is True
+                # Turning sound on is what takes the stage, so a guest opening the TV page can't stop the party.
+                if not on or self.clients.get(sender) != "tv":
+                    return
+                previous, self.player = self.player, sender
+                self.audio = True
+                if previous is not None:
+                    await self.send(previous, {"type": "replaced"})
+            else:
+                self.audio = on
         elif action == "offset":
             self.offset = max(-30, min(30, self.offset + number(message.get("delta", 0))))
             self.remember_offset()

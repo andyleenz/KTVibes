@@ -50,13 +50,13 @@ function setAmbient(on){
 }
 ambient.onended=nextAmbient;
 ambient.onerror=()=>{if(!ambientOn)return;ambientIds=ambientIds.filter(id=>id!==ambient.dataset.id);nextAmbient();};
-const send=connect('tv',render,error,()=>{restoring=true;send({action:'audio',value:enabled});if(currentKey&&finishedKey===currentKey)send({action:'ended',key:currentKey});},event=>{if(event.type==='react')cheer(event.value);else if(event.type==='dial')dial(event.digits);else if(event.type==='reserved')reserved(event.number);});
+const send=connect('tv',render,error,()=>{restoring=true;send({action:'audio',value:enabled});if(currentKey&&finishedKey===currentKey)send({action:'ended',key:currentKey});},event=>{if(event.type==='react')cheer(event.value);else if(event.type==='dial')dial(event.digits);else if(event.type==='reserved')reserved(event.number);else if(event.type==='replaced')replaced();});
 function saved(){try{return JSON.parse(localStorage.getItem(SETTINGS))||{};}catch{return {};}}
 function remember(s){try{localStorage.setItem(SETTINGS,JSON.stringify(Object.fromEntries(SETTING_KEYS.map(k=>[k,s[k]]))));}catch{}}
 function restore(s){const mine=saved();for(const action of SETTING_KEYS){const value=mine[action];if(value!==undefined&&value!==s[action])send({action,value});}}
 api('/api/config').then(c=>$('sticker-url').textContent=c.remote_url).catch(e=>error(e.message));
 function render(next){
- state=next;if(restoring){restoring=false;restore(state);}else remember(state);if(state.guide!==guide){if(guide!==undefined)showGuideBadge(state.guide);guide=state.guide;document.body.dataset.guide=guide;}showChanges(state);showQueueChange(state);document.body.style.setProperty('--lyric-scale',state.lyric_scale??1.5);document.body.dataset.video=state.video_mode||'show';document.body.dataset.lyrics=state.lyric_mode||'two';document.body.dataset.theme=state.theme||'default';showClassicBar(state);showSpecs(state);roomClock();serverSkew=state.server_time-Date.now()/1000;$('vocal').value=state.vocal;if(document.activeElement!==$('tv-music'))$('tv-music').value=state.music??1;$('tv-play').classList.toggle('paused',!state.playing);$('tv-play').setAttribute('aria-label',state.playing?'Pause':'Play');$('tv-guide').textContent=GUIDE_BADGES[state.guide]?.[0]??'Aa';$('tv-guide').hidden=(state.guides||[]).length<2;syncRanges();applyGain();
+ state=next;if(restoring){if(!state.standby){restoring=false;restore(state);}}else remember(state);if(state.guide!==guide){if(guide!==undefined)showGuideBadge(state.guide);guide=state.guide;document.body.dataset.guide=guide;}showChanges(state);showLyricChange(state);showQueueChange(state);document.body.style.setProperty('--lyric-scale',state.lyric_scale??1.5);document.body.dataset.video=state.video_mode||'show';document.body.dataset.lyrics=state.lyric_mode||'two';document.body.dataset.theme=state.theme||'default';showClassicBar(state);showSpecs(state);roomClock();serverSkew=state.server_time-Date.now()/1000;$('vocal').value=state.vocal;if(document.activeElement!==$('tv-music'))$('tv-music').value=state.music??1;$('tv-play').classList.toggle('paused',!state.playing);$('tv-play').setAttribute('aria-label',state.playing?'Pause':'Play');$('tv-guide').textContent=GUIDE_BADGES[state.guide]?.[0]??'Aa';$('tv-guide').hidden=(state.guides||[]).length<2;syncRanges();applyGain();
  const queued=state.upcoming.filter(i=>i.status!=='error');
  // The Queue card lists failed songs too, so a song that won't play doesn't just vanish: title over artist, the artist line carrying its status.
  // On an empty stage the song being prepared is the headline, so the card lists the songs "Up next" after it.
@@ -92,6 +92,8 @@ function render(next){
   }else{lyrics=[];firstLine=-1;video.pause();video.removeAttribute('src');video.load();video.hidden=true;$('video-shade').hidden=true;music.removeAttribute('src');voice.removeAttribute('src');music.load();voice.load();$('elapsed').textContent='0:00';$('duration').textContent='0:00';$('progress').parentElement.style.setProperty('--p',0);}
  }
  else if(state.current&&(state.current.lyrics_rev||0)!==lyricsRev){activeLine=-1;relayout();showLyrics(state.current);}
+ // A video that finishes downloading after its song has started joins in; frame() brings it into sync.
+ if(state.current?.video&&!video.getAttribute('src')){video.src=`/media/${state.current.id}/video.mp4`;video.load();}
  // "Hide video" keeps the plain stage layout; the video element stays loaded so it can come back in sync.
  document.body.classList.toggle('has-video',showVideo()&&!video.error);
  // Switching layout, size or guide changes how wide each line is: place and fit the lines again.
@@ -300,6 +302,7 @@ $('enable').onclick=async()=>{
    try{await context.audioWorklet.addModule('/static/pitch.js');shifter=new AudioWorkletNode(context,'pitch-shifter',{outputChannelCount:[2]});shifter.connect(out);out=shifter;}catch(e){console.warn('Key change unavailable',e);}
    context.createMediaElementSource(music).connect(musicGain).connect(out);context.createMediaElementSource(voice).connect(voiceGain).connect(out);applyGain();
   }
+  if(state?.standby&&state.current)seekTo=state.position;  // taking over from another TV: carry on where it is
   await context.resume();enabled=true;send({action:'audio',value:true});$('enable').hidden=true;$('audio-error').textContent='';
  }catch(e){$('audio-error').textContent=e.message;}
 };
@@ -311,15 +314,27 @@ $('vocal').oninput=()=>sendVocal(Number($('vocal').value));
 const sendMusic=throttle(value=>send({action:'music',value}));
 $('tv-music').oninput=()=>sendMusic(Number($('tv-music').value));
 $('tv-play').onclick=()=>send({action:state?.playing?'pause':'play'});
-$('tv-skip').onclick=()=>send({action:'skip'});
+$('tv-skip').onclick=()=>send({action:'skip',key:currentKey});
 $('tv-guide').onclick=()=>send({action:'guide',value:'cycle'});
 music.onwaiting=()=>{buffering=true;voice.pause();video.pause();};
-music.onplaying=()=>{buffering=false;if(enabled&&state?.playing&&currentKey){voice.currentTime=music.currentTime;voice.play().catch(()=>error('Vocals could not resume. Pause and play to retry.'));}};
+music.onplaying=()=>{buffering=false;if(retriedKey&&retriedKey===currentKey)error('');if(enabled&&state?.playing&&currentKey){voice.currentTime=music.currentTime;voice.play().catch(()=>error('Vocals could not resume. Pause and play to retry.'));}};
 // A song ends when its file does, or in Classic where its music stops (music_end), so the score never waits through trailing silence.
 let finishedKey=null;
 function finish(){if(!currentKey||finishedKey===currentKey)return;finishedKey=currentKey;if(classic()){if(scoredKey!==currentKey)showScore();endScore();}music.pause();voice.pause();video.pause();send({action:'ended',key:currentKey});}
 music.onended=finish;
-for(const audio of [music,voice])audio.onerror=()=>{if(currentKey)error('Audio could not load. Check the server or skip this song.');};
+// Audio that fails gets one more try from the same spot, then the song is skipped so the queue isn't stuck behind it.
+let retryTimer=null,retriedKey=null;
+for(const audio of [music,voice])audio.onerror=()=>{
+ if(!currentKey||retryTimer||state?.standby)return;
+ const key=currentKey,again=retriedKey!==key,at=seekTo??(music.currentTime||state.position);
+ error(again?'Audio could not load. Trying again…':'Audio could not load. Skipping this song…');
+ retryTimer=setTimeout(()=>{
+  retryTimer=null;if(currentKey!==key)return;
+  if(again){retriedKey=key;music.pause();voice.pause();seekTo=at;music.load();voice.load();}else send({action:'skip',key});
+ },again?1500:4000);
+};
+// Someone turned sound on at another TV: go quiet, and offer to take the stage back.
+function replaced(){enabled=false;music.pause();voice.pause();video.pause();$('enable').hidden=false;$('audio-error').textContent='Another device took over playback. Click to play here instead.';}
 video.onerror=()=>{video.hidden=true;$('video-shade').hidden=true;document.body.classList.remove('has-video');};
 async function start(){
  // A finished song stays paused while the server moves on, even if it stopped short of its file's end.
@@ -424,6 +439,7 @@ const pct=v=>`${Math.round(v*100)}%`,signed=(v,digits=0)=>`${v>0?'+':v<0?'−':'
  offset:v=>['⇆','Lyric timing',`${signed(v,1)}s`,[.5,.5+Math.max(-.5,Math.min(.5,v/10))]],
  lyric_scale:v=>['Aa','Lyric size',pct(v),[0,(v-0.6)/1.9]],
  video_mode:v=>['▣','Video',{show:'Shown',blur:'Blurred',hide:'Hidden'}[v]],
+ video_download:v=>['⇣','Video downloads',{on:'On',off:'Off'}[v]],
  lyric_mode:v=>['≡','Lyrics',{scroll:'Scrolling',two:'Two lines',off:'Hidden'}[v]]};
 let shown=null;
 function showChanges(s){
@@ -431,6 +447,15 @@ function showChanges(s){
  // A new song resets speed, key and timing on its own; only announce changes made mid-song.
  if(shown&&shown.song===(s.current?.key||null))for(const k in BADGES)if(now[k]!==undefined&&now[k]!==shown[k]){showBadge(...BADGES[k](now[k]));break;}
  shown={...now,song:s.current?.key||null};
+}
+// New lyrics take a while to time against the vocals, so say so, then say how it went.
+let lyricChange=null;
+function showLyricChange(s){
+ const c=s.current,before=lyricChange;lyricChange=c&&{key:c.key,rev:c.lyrics_rev||0,busy:!!c.relyric};
+ if(!c||before?.key!==c.key)return;
+ if(lyricChange.rev!==before.rev)showBadge('✓','Lyrics','Updated');
+ else if(lyricChange.busy&&!before.busy)showBadge('≡','Lyrics','Changing…',undefined,60000);
+ else if(before.busy&&!lyricChange.busy)showBadge('!','Lyrics','Not changed');
 }
 // Queue changes from any remote get the same card: what was added, removed, moved, or became ready.
 let lastQueue=null;
@@ -454,9 +479,9 @@ function showQueueChange(s){
  }
 }
 // Classic names each notice the way the machine does.
-const KO_NAMES={Music:'반주',Vocals:'음성',Speed:'템포',Key:'키','Lyric timing':'싱크','Lyric size':'가사 크기',Video:'영상',Lyrics:'가사',Pronunciation:'가이드',Queued:'예약',Removed:'취소','Couldn’t prepare':'오류','Ready to sing':'준비 완료'};
+const KO_NAMES={Music:'반주',Vocals:'음성',Speed:'템포',Key:'키','Lyric timing':'싱크','Lyric size':'가사 크기',Video:'영상','Video downloads':'영상 다운로드',Lyrics:'가사',Pronunciation:'가이드',Queued:'예약',Removed:'취소','Couldn’t prepare':'오류','Ready to sing':'준비 완료'};
 // Springs in, pulses the icon on each further change while visible, then shrinks away.
-function showBadge(icon,name,value,range){
+function showBadge(icon,name,value,range,hold=1600){
  const osd=$('guide-badge'),meter=$('osd-meter'),visible=!osd.hidden&&!osd.classList.contains('out');
  $('guide-icon').textContent=icon;$('osd-name').textContent=classic()?KO_NAMES[name]??(name.startsWith('Moved')?'순서':name):name;$('guide-label').textContent=value;
  meter.hidden=!range;
@@ -464,7 +489,7 @@ function showBadge(icon,name,value,range){
  clearTimeout(badgeTimer);osd.classList.remove('out');osd.hidden=false;
  const glyph=$('guide-icon');glyph.classList.remove('pop');void glyph.offsetWidth;glyph.classList.add('pop');
  if(!visible){osd.classList.remove('in');void osd.offsetWidth;osd.classList.add('in');}
- badgeTimer=setTimeout(()=>{osd.classList.add('out');osd.addEventListener('animationend',()=>{if(osd.classList.contains('out')){osd.hidden=true;osd.classList.remove('out','in');}},{once:true});},1600);
+ badgeTimer=setTimeout(()=>{osd.classList.add('out');osd.addEventListener('animationend',()=>{if(osd.classList.contains('out')){osd.hidden=true;osd.classList.remove('out','in');}},{once:true});},hold);
 }
 function showUpNext(){
  if(REDUCED.matches)return;
