@@ -1,5 +1,5 @@
 import {classicRemote,toastParts,emptyNote,secondsLeft} from './classic-remote.js';
-import {$,el,connect,api,clock,throttle,prepLabel,prepStatus,syncPosition,livePosition,syncRanges,REDUCED,thumbnail} from './shared.js';
+import {$,el,connect,api,clock,throttle,prepLabel,prepStatus,syncPosition,livePosition,syncRanges,REDUCED,thumbnail,reorderKeys} from './shared.js';
 import {openLyrics,lyricsState} from './remote-lyrics.js';
 const isClassic=()=>document.body.dataset.theme==='classic';
 let state,classicUi,libraryLoaded=false;
@@ -324,7 +324,7 @@ function lyricsMenu(){
 }
 $('lv-more').onclick=lyricsMenu;
 $('lv-lines').addEventListener('click',e=>{if(e.target.closest('.lv-find')&&state.current)pickLyrics(state.current);});
-function move(from,to){const keys=state.upcoming.map(i=>i.key);keys.splice(to,0,...keys.splice(from,1));send({action:'reorder',keys});}
+function move(from,to){const keys=reorderKeys(state.upcoming.map(i=>i.key),state.upcoming[from]?.key,to);if(keys)send({action:'reorder',keys});}
 // Drag to reorder: the grip lifts a row at once; a long press anywhere else on it lifts it after 350 ms.
 document.addEventListener('touchmove',e=>{if(dragging)e.preventDefault();},{passive:false});
 function dragHandlers(row,grip){
@@ -339,7 +339,7 @@ function dragHandlers(row,grip){
 }
 function startDrag(row,e){
  if(dragging)return;
- const rows=[...$('queue').children].filter(r=>r.dataset.key),from=rows.indexOf(row),boxes=rows.map(r=>r.getBoundingClientRect());
+ const rows=[...$('queue').children].filter(r=>r.dataset.key&&r.getBoundingClientRect().height>0),from=rows.indexOf(row),boxes=rows.map(r=>r.getBoundingClientRect());
  dragging={row,from,to:from,y:e.clientY,rows,boxes,height:boxes[from].height};
  row.classList.add('lifted');row.dataset.dragged='1';for(const r of rows)if(r!==row)r.classList.add('shifting');
  haptic(15);
@@ -363,11 +363,14 @@ function endDrag(){
  settle.onfinish=()=>{
   dragging=null;delete d.row.dataset.dragged;  // a drag released off the row may never click
   if(d.to!==d.from){
-   // Show the new order now; the server's answer then matches it, so nothing jumps.
-   const order=state.upcoming.map(i=>i.key);order.splice(d.to,0,...order.splice(d.from,1));
-   state={...state,upcoming:order.map(key=>state.upcoming.find(i=>i.key===key))};queueShape=null;
-   move(d.from,d.to);
-  }else queueShape=null;
+   const order=reorderKeys(state.upcoming.map(i=>i.key),d.row.dataset.key,d.to);
+   if(order){
+    // Show the new order now; the server's answer then matches it, so nothing jumps.
+    state={...state,upcoming:order.map(key=>state.upcoming.find(i=>i.key===key))};
+    send({action:'reorder',keys:order});
+   }
+  }
+  queueShape=null;
   showQueue(state);
  };
 }
