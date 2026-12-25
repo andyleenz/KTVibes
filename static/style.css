@@ -114,8 +114,9 @@ body.intro .title-card :is(h1,p),body.intro .title-card::after{opacity:1;transfo
 
 [data-guide=jyutping] #lyrics rt:has(.jyutping:not(:empty)){display:revert}[data-guide=jyutping] #lyrics rt .jyutping{display:inline}[data-guide=jyutping] #lyrics .lyric{line-height:1.8}
 [data-guide=kana] #lyrics rt:has(.kana:not(:empty)){display:revert}[data-guide=kana] #lyrics rt .kana{display:inline}[data-guide=kana] #lyrics .lyric{line-height:1.8}
-/* A kanji word's kana spans its units rather than sitting inside one, so the reading wipes by itself (tv.js sets its --p). */
-#lyrics ruby.kana-group{ruby-align:center}#lyrics .lyric.active .kana-group rt{--p:0}#lyrics .lyric.active .kana-group rt>span{background:linear-gradient(90deg,var(--lime) calc(var(--p)*100%),#fff calc(var(--p)*100%));-webkit-background-clip:text;background-clip:text;color:transparent;text-shadow:none}
+/* Readings paint their own wipe: they can sit outside their unit's box, and text:transparent there would be invisible.
+   A kanji word's kana spans its units rather than sitting inside one, so tv.js sets its --p; other readings inherit the unit's. */
+#lyrics ruby.kana-group{ruby-align:center}#lyrics .lyric.active .kana-group rt{--p:0}#lyrics .lyric.active rt>span{padding-block:.2em;background:linear-gradient(90deg,var(--lime) calc(var(--p)*100%),#fff calc(var(--p)*100%));-webkit-background-clip:text;background-clip:text;color:transparent;text-shadow:none}
 /* Room display settings. Blur suits lyric videos, whose own lyrics clash with ours; the slight zoom hides blurred edges. */
 .tv[data-video=blur] #backdrop{filter:blur(28px) brightness(.7);scale:1.12}
 .tv[data-lyrics=off] #lyrics,.tv[data-lyrics=off] #no-lyrics{visibility:hidden}
