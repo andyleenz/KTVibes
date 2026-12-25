@@ -81,7 +81,8 @@ function render(next){
  $('tv-bottom').hidden=!state.current;
  if((state.current?.key||null)!==currentKey){
   endScore();  // skipped: the score stays through the breather
-  generation++;music.pause();voice.pause();video.pause();starting=false;buffering=false;videoStarting=false;currentKey=state.current?.key||null;activeLine=-1;relayout();lastSeek=state.seek_id;$('lyrics').replaceChildren();$('lyrics').scrollTo({top:0,behavior:'instant'});error('');
+  clearTimeout(retryTimer);retryTimer=null;
+  generation++;music.pause();voice.pause();video.pause();starting=false;buffering=false;videoStarting=false;currentKey=state.current?.key||null;activeLine=-1;relayout();lastSeek=state.seek_id;$('lyrics').replaceChildren();$('lyrics').scrollTo({top:0,behavior: 'instant'});error('');
   if(state.current){
    const item=state.current;
    video.hidden=!item.video;$('video-shade').hidden=!item.video;
@@ -429,7 +430,7 @@ document.querySelector('.track').onclick=e=>{
  send({action:'seek',position:(e.clientX-box.left)/box.width*state.current.duration});
 };
 let badgeTimer;
-function showGuideBadge(mode){const [icon,label]=GUIDE_BADGES[mode];showBadge(icon,'Pronunciation',label);}
+function showGuideBadge(mode){const [icon,label]=GUIDE_BADGES[mode]||GUIDE_BADGES.latin;showBadge(icon,'Pronunciation',label);}
 // Any adjustment from a remote flashes on screen, so the room sees what changed.
 // The meter shows where the value sits in its range; centred ones (key, timing) fill out from the middle.
 const pct=v=>`${Math.round(v*100)}%`,signed=(v,digits=0)=>`${v>0?'+':v<0?'−':''}${Math.abs(v).toFixed(digits)}`,BADGES={

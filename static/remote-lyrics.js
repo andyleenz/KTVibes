@@ -4,9 +4,9 @@ import {$,el,api,clock,thumbnail,livePosition,REDUCED} from './shared.js';
 
 let state=null,send=null,lines=[],loaded='',frame=0,manual=0,lineEls=[],unitEls=[],shown=null,swiped=false,y=0,song='',second=-1;
 const view=$('lyrics-view'),list=$('lv-lines'),scroller=$('lv-scroll'),positionEl=$('lv-position'),fillEl=$('lv-fill');
-const setY=v=>{y=Math.min(0,v);list.style.transform=`translateY(${y}px)`;};
+const setY=v=>{const minY=Math.min(0,scroller.clientHeight-list.scrollHeight);y=Math.max(minY,Math.min(0,v));list.style.transform=`translateY(${y}px)`;};
 
-const startOf=i=>lines[i]?.units?.[0]?.[1]??lines[i]?.t??Infinity;
+const startOf=i=>lines[i]?.start??lines[i]?.units?.[0]?.[1]??lines[i]?.t??Infinity;
 const endOf=i=>lines[i]?.units?.at(-1)?.[2]??startOf(i+1);
 
 function build(){
@@ -38,7 +38,8 @@ function header(){
 function tick(){
  frame=requestAnimationFrame(tick);
  const c=state?.current,at=c?livePosition(state):0,time=at+(state?.offset||0);  // lyric times run on the offset clock
- if(c&&Math.floor(at)!==second){second=Math.floor(at);positionEl.textContent=clock(at);fillEl.style.width=`${c.duration?Math.min(100,at/c.duration*100):0}%`;}
+ if(!c){if(second!==-1){second=-1;positionEl.textContent='0:00';fillEl.style.width='0%';}}
+ else if(Math.floor(at)!==second){second=Math.floor(at);positionEl.textContent=clock(at);fillEl.style.width=`${c.duration?Math.min(100,at/c.duration*100):0}%`;}
  if(!lines.length)return;
  let place=-1;for(let i=0;i<lines.length;i++){if(startOf(i)<=time)place=i;else break;}
  // A sung line stays lit through a pause until the next one starts; only an instrumental break (4s past its last
@@ -72,12 +73,12 @@ scroller.addEventListener('touchend',()=>{touchY=null;list.classList.remove('dra
 // Tapping a word jumps the song to that word; elsewhere on a line, to the line. The TV's lyric offset comes back out to get song time.
 list.addEventListener('click',e=>{
  const i=lineEls.indexOf(e.target.closest('p'));if(i<0||swiped||!send||!state?.current)return;
- const word=unitEls[i].indexOf(e.target.closest('.w')),at=word>=0?lines[i].units[word][1]:startOf(i);if(!isFinite(at))return;
+ const word=unitEls[i].indexOf(e.target.closest('.w')),at=word>=0?lines[i].units[word][1]:(lines[i].units?.[0]?.[1]??lines[i].t);if(!isFinite(at))return;
  manual=0;send({action:'seek',position:Math.max(0,at-(state.offset||0))});
 });
 
 export function openLyrics(sender){
- send=sender;if(!view.hidden)return;
+ send=sender;if(!view.hidden||document.body.dataset.theme==='classic')return;
  view.hidden=false;document.body.classList.add('lyrics-open');history.pushState({lyrics:true},'');
  song=null;second=-1;header();load();shown=null;manual=0;cancelAnimationFrame(frame);tick();
 }
@@ -88,6 +89,7 @@ export function closeLyrics(fromHistory){
 }
 export function lyricsState(next){
  const seeked=state&&next.seek_id!==state.seek_id;state=next;
+ if(next.theme==='classic'){closeLyrics();return;}
  if(view.hidden)return;
  header();load();if(seeked)manual=0,shown=null;
 }

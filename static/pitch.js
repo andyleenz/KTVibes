@@ -5,7 +5,8 @@ class PitchShifter extends AudioWorkletProcessor{
  static get parameterDescriptors(){return [{name:'ratio',defaultValue:1,minValue:0.5,maxValue:2,automationRate:'k-rate'}];}
  constructor(){super();this.grain=Math.round(sampleRate*GRAIN);this.size=1<<Math.ceil(Math.log2(this.grain*2+2));this.lines=[];this.write=0;this.phase=0;}
  process(inputs,outputs,parameters){
-  const input=inputs[0],output=outputs[0],ratio=parameters.ratio[0],size=this.size,mask=size-1,grain=this.grain;
+  const input=inputs[0],output=outputs[0];if(!output||!output.length)return true;
+  const ratio=parameters.ratio[0],size=this.size,mask=size-1,grain=this.grain;
   while(this.lines.length<output.length)this.lines.push(new Float32Array(size));
   const frames=output[0].length,step=(1-ratio)/grain;
   for(let c=0;c<output.length;c++){

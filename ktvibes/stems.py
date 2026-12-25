@@ -41,8 +41,12 @@ def write(folder: Path, vocals, instrumental, rate: int) -> float:
     scale = min(1.0, HEADROOM / peak) if peak else 1.0
     def save(name, data):
         temporary = folder / f"{name}.tmp.opus"
-        sf.write(temporary, resample(data * scale, rate), RATE, format="OGG", subtype="OPUS", compression_level=QUALITY)
-        temporary.replace(folder / f"{name}.opus")
+        try:
+            sf.write(temporary, resample(data * scale, rate), RATE, format="OGG", subtype="OPUS", compression_level=QUALITY)
+            temporary.replace(folder / f"{name}.opus")
+        except BaseException:
+            temporary.unlink(missing_ok=True)
+            raise
     # Opus encoding takes about 10 s a stem and runs outside the GIL, so the two encode side by side.
     from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(len(NAMES)) as pool:

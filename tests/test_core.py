@@ -403,6 +403,38 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
             await state.control({'action': 'reserve', 'number': 10002, 'next': True})
             self.assertEqual([(i['id'], i['number']) for i in state.upcoming], [('bbbbbbbbbbb', 10002), ('aaaaaaaaaaa', 10001)])
 
+    async def test_skip_on_empty_stage_does_not_start_breather(self):
+        state = State()
+        await state.control({'action': 'skip', 'key': None})
+        self.assertEqual(state.transition_until, 0.0)
+        await state.control({'action': 'skip'})
+        self.assertEqual(state.transition_until, 0.0)
+
+    async def test_boolean_and_corrupt_controls_and_restore(self):
+        state = State()
+        with self.assertRaises(ValueError):
+            await state.control({'action': 'vocal', 'value': True})
+        with self.assertRaises(ValueError):
+            await state.control({'action': 'reorder', 'keys': 'not-a-list'})
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'queue.json'
+            path.write_text('["not", "a", "dict"]', encoding='utf-8')
+            again = State()
+            again.restore(path)
+            self.assertEqual(again.upcoming, [])
+            path.write_text(json.dumps({
+                'theme': 'classic', 'room_ends': True,
+                'played': {'aaaaaaaaaaa': 10, 'bbbbbbbbbbb': 'bad', 'ccccccccccc': True},
+                'upcoming': [{'id': 'aaaaaaaaaaa', 'artist': 'IU', 'title': 'One'},
+                             {'id': 'aaaaaaaaaaa', 'artist': 'IU', 'title': 'Dup'},
+                             {'id': 123}],
+            }), encoding='utf-8')
+            again = State()
+            again.restore(path)
+            self.assertIsNone(again.room_ends)
+            self.assertEqual(again.played, {'aaaaaaaaaaa': 10.0})
+            self.assertEqual([i['title'] for i in again.upcoming], ['One'])
+
     async def test_dial_reaches_the_tv_and_reserve_queues_by_number(self):
         with tempfile.TemporaryDirectory() as temp:
             cache = Path(temp)
@@ -764,9 +796,6 @@ class WorkerTests(unittest.TestCase):
             with patch.object(worker.align, 'align'):
                 lines = worker.timed_lyrics(folder, '[00:00.10]名前を', folder / 'vocals.wav', parse_lrc('[00:00.10]名前を'))
         self.assertEqual([(u[0], u[3], u[6], u[7]) for u in lines[0]['units']], [('名', 'namae', 'なまえ', 0), ('前', '', '', 0), ('を', 'wo', '', None)])
-
-if __name__ == '__main__':
-    unittest.main()
 
 class LyricsMatchTests(unittest.TestCase):
     def test_cantonese_gets_jyutping_and_is_detected(self):
@@ -1147,6 +1176,55 @@ class LyricsMatchTests(unittest.TestCase):
         line = parse_lrc('[00:06.00]v2: <00:06.00>a<00:06.40>pateu <00:07.00>')[0]
         self.assertEqual((line['text'], line['voice']), ('apateu', 'v2'))
         self.assertEqual(line['units'], [['a', 6.0, 6.4], ['pateu ', 6.4, 7.0]])
+        # Leading text before the first word stamp is preserved, and overlapping next lines don't invert unit bounds.
+        overlap = parse_lrc('[00:01.00]Hel<00:02.00>lo\n[00:01.50]next')
+        self.assertEqual(overlap[0]['units'][0], ['Hel', 1.0, 2.0])
+        self.assertGreater(overlap[0]['units'][1][2], overlap[0]['units'][1][1])
+
+    def test_backing_vocal_after_instrumental_break_has_no_over_index(self):
+        from ktvibes.lyrics import line_starts
+        lines = [{'t': 1.0, 'text': 'Lead', 'units': [['Lead', 1.0, 2.0]]},
+                 {'t': 5.0, 'text': ''},
+                 {'t': 10.0, 'text': '(Ooh)', 'units': [['(Ooh)', 10.0, 11.0]]}]
+        line_starts(lines)
+        self.assertNotIn('over', lines[2])
+
+    def test_rank_handles_null_fields_and_get_429_stops_immediately(self):
+        import httpx
+        from ktvibes import lyrics
+        self.assertIsInstance(lyrics.rank({'trackName': None, 'duration': None}, ['Hello'], 200), tuple)
+        calls = []
+        def answer(path, params):
+            calls.append(path)
+            return 429, {}
+        with self.lrclib(answer):
+            with self.assertRaises(httpx.HTTPStatusError):
+                asyncio.run(lyrics.candidates('Adele', 'Hello', 200))
+        self.assertEqual(calls, ['/api/get'])
+
+    def test_korean_romanization_matches_units_when_text_differs(self):
+        from ktvibes.lyrics import add_korean_romanization
+        units = [['좋', 0, 1], ['은', 1, 2]]
+        add_korean_romanization([{'t': 0, 'text': '다른 좋은', 'units': units}])
+        self.assertEqual([u[3] for u in units], ['jo', 'eun'])
+
+    def test_download_video_cleans_up_temp_files_on_failure(self):
+        import subprocess
+        from unittest.mock import patch
+        from ktvibes import youtube
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            def fake_extract(options, video_id, progress):
+                Path(options['outtmpl']).write_bytes(b'raw')
+                return {}
+            def fail_ffmpeg(*args, **kwargs):
+                (directory / 'video.tmp.mp4').write_bytes(b'partial')
+                raise subprocess.CalledProcessError(1, 'ffmpeg')
+            with patch.object(youtube, '_extract', fake_extract), patch('subprocess.run', fail_ffmpeg):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    youtube.download_video('abcdefghijk', directory)
+            self.assertFalse((directory / 'video-source.mp4').exists())
+            self.assertFalse((directory / 'video.tmp.mp4').exists())
 
 class GuideTests(unittest.TestCase):
     def test_english_to_hangul(self):
@@ -1245,3 +1323,7 @@ class MusicEndTest(unittest.TestCase):
             self.stem(folder, 5, 4)
             (Path(folder) / "vocals.opus").write_bytes(b"not audio")
             self.assertIsNone(stems.song_end(Path(folder)))
+
+
+if __name__ == '__main__':
+    unittest.main()

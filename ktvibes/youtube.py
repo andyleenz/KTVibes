@@ -86,7 +86,7 @@ def download(video_id: str, directory: Path, progress=None) -> dict:
                      "postprocessors": [{"key": "FFmpegExtractAudio", "preferredcodec": "m4a"}]}, video_id, progress)
     return {"duration": info.get("duration"), "source_title": info.get("title", "")}
 
-VIDEO_HEIGHT = int(os.environ.get("KTVIBES_VIDEO_HEIGHT", 720))
+VIDEO_HEIGHT = int(os.environ.get("KTVIBES_VIDEO_HEIGHT") or 720)
 BOT_CHECK = re.compile(r"confirm you.re not a bot", re.I)
 BOT_HELP = ("YouTube wants this computer to prove it isn't a bot (it happens after many downloads). "
             "Wait a while and Retry, or let KTVibes use your browser's YouTube login: see KTVIBES_COOKIES_FROM_BROWSER in the README.")
@@ -107,17 +107,21 @@ def download_video(video_id: str, directory: Path, progress=None) -> None:
         raise ValueError("Invalid YouTube ID")
     directory.mkdir(parents=True, exist_ok=True)
     source = directory / "video-source.mp4"
-    _extract({
-        **base_options(),
-        "format": f"bestvideo[ext=mp4][vcodec^=avc1][height<={VIDEO_HEIGHT}]/best[ext=mp4][vcodec^=avc1][height<={min(VIDEO_HEIGHT, 720)}]",
-        "outtmpl": str(source), "noplaylist": True, "quiet": True, "noprogress": True, "socket_timeout": 30,
-    }, video_id, progress)
     temporary = directory / "video.tmp.mp4"
-    subprocess.run(["ffmpeg", "-nostdin", "-y", "-i", str(source), "-map", "0:v:0", "-an",
-                    "-c:v", "copy", "-movflags", "+faststart", str(temporary)],
-                   check=True, capture_output=True)
-    temporary.replace(directory / "video.mp4")
     source.unlink(missing_ok=True)
+    try:
+        _extract({
+            **base_options(),
+            "format": f"bestvideo[ext=mp4][vcodec^=avc1][height<={VIDEO_HEIGHT}]/best[ext=mp4][vcodec^=avc1][height<={min(VIDEO_HEIGHT, 720)}]",
+            "outtmpl": str(source), "overwrites": True, "noplaylist": True, "quiet": True, "noprogress": True, "socket_timeout": 30,
+        }, video_id, progress)
+        subprocess.run(["ffmpeg", "-nostdin", "-y", "-i", str(source), "-map", "0:v:0", "-an",
+                        "-c:v", "copy", "-movflags", "+faststart", str(temporary)],
+                       check=True, capture_output=True)
+        temporary.replace(directory / "video.mp4")
+    finally:
+        source.unlink(missing_ok=True)
+        temporary.unlink(missing_ok=True)
 
 if __name__ == "__main__":
     print(json.dumps(search(" ".join(sys.argv[1:]) or "bohemian rhapsody"), ensure_ascii=False, indent=2))

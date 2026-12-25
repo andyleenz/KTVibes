@@ -13,7 +13,7 @@ export function connect(role, onState, onError, onOpen, onEvent) {
     socket.onclose=e=>{$('connection').textContent='Disconnected';$('connection').classList.remove('online');$('connection').classList.add('lost');setTimeout(open,1500);};
   }
   open();
-  return message=>{if(socket.readyState===WebSocket.OPEN)socket.send(JSON.stringify(message));else onError('Reconnecting. Please try again.');};
+  return message=>{if(socket.readyState===WebSocket.OPEN){socket.send(JSON.stringify(message));return true;}onError('Reconnecting. Please try again.');return false;};
 }
 export async function api(path, options){
   const response=await fetch(path,options);let data;

@@ -65,7 +65,7 @@ function showPosition(){
 }
 setInterval(showPosition,500);
 $('hero-bar').onclick=e=>{if(!state?.current)return;const box=e.currentTarget.getBoundingClientRect();send({action:'seek',position:Math.max(0,Math.min(1,(e.clientX-box.left)/box.width))*state.current.duration});};
-$('hero-bar').onkeydown=e=>{const step={ArrowLeft:-5,ArrowRight:5}[e.key];if(step&&state?.current){e.preventDefault();send({action:'seek',position:state.position+step});}};
+$('hero-bar').onkeydown=e=>{const step={ArrowLeft:-5,ArrowRight:5}[e.key];if(step&&state?.current){e.preventDefault();send({action:'seek',position:Math.max(0,Math.min(state.current.duration||0,livePosition(state)+step))});}};
 $('scrub').oninput=()=>{scrubbing=true;$('position').textContent=clock(Number($('scrub').value));};
 $('scrub').onchange=()=>{scrubbing=false;send({action:'seek',position:Number($('scrub').value)});};
 const playPause=()=>{haptic(8);send({action:state?.playing?'pause':'play'});};
@@ -340,7 +340,7 @@ function dragHandlers(row,grip){
 function startDrag(row,e){
  if(dragging)return;
  const rows=[...$('queue').children].filter(r=>r.dataset.key),from=rows.indexOf(row),boxes=rows.map(r=>r.getBoundingClientRect());
- dragging={row,from,to:from,y:e.clientY,rows,boxes,height:boxes[from].height};
+ dragging={row,from,to:from,y:e.clientY,rows,keys:rows.map(r=>r.dataset.key),boxes,height:boxes[from].height};
  row.classList.add('lifted');row.dataset.dragged='1';for(const r of rows)if(r!==row)r.classList.add('shifting');
  haptic(15);
  addEventListener('pointermove',onDrag);addEventListener('pointerup',endDrag,{once:true});addEventListener('pointercancel',endDrag,{once:true});
@@ -362,11 +362,13 @@ function endDrag(){
  const settle=d.row.animate([{translate:d.row.style.translate||'0 0'},{translate:`0 ${target}px`}],{duration:REDUCED.matches?1:260,easing:'cubic-bezier(.34,1.3,.64,1)',fill:'forwards'});
  settle.onfinish=()=>{
   dragging=null;delete d.row.dataset.dragged;  // a drag released off the row may never click
-  if(d.to!==d.from){
+  const currentKeys=state.upcoming.map(i=>i.key);
+  if(d.to!==d.from&&d.keys.length===currentKeys.length&&d.keys.every((k,i)=>k===currentKeys[i])){
    // Show the new order now; the server's answer then matches it, so nothing jumps.
-   const order=state.upcoming.map(i=>i.key);order.splice(d.to,0,...order.splice(d.from,1));
-   state={...state,upcoming:order.map(key=>state.upcoming.find(i=>i.key===key))};queueShape=null;
-   move(d.from,d.to);
+   const order=[...currentKeys];order.splice(d.to,0,...order.splice(d.from,1));
+   const byKey=new Map(state.upcoming.map(i=>[i.key,i]));
+   state={...state,upcoming:order.map(key=>byKey.get(key))};queueShape=null;
+   send({action:'reorder',keys:order});
   }else queueShape=null;
   showQueue(state);
  };
@@ -388,7 +390,12 @@ async function loadRecent(){
 function addedToast(item,path,before){
  if(state.current?.key===item?.key)return toast('Singing now');
  const at=state.upcoming.findIndex(i=>i.key===item?.key),moved=before?.includes(item?.key);
- const undo=()=>moved?send({action:'reorder',keys:before.filter(k=>state.upcoming.some(i=>i.key===k))}):send({action:'remove',key:item.key});
+ const undo=()=>{
+  if(!moved)return send({action:'remove',key:item.key});
+  const present=new Set(state.upcoming.map(i=>i.key));
+  const kept=before.filter(k=>present.has(k)),extra=state.upcoming.map(i=>i.key).filter(k=>!kept.includes(k));
+  send({action:'reorder',keys:[...kept,...extra]});
+ };
  toast(`Added at #${at>=0?at+1:path.endsWith('next')?1:state.upcoming.length+1}`,{label:'Undo',run:undo});
 }
 // Default song rows, one builder for home, the library and both halves of search. A song already queued trades
@@ -428,6 +435,9 @@ function markRow(row){
  if(at&&at.item.status!=='ready'){sub.replaceChildren(el('em',at.item.status==='error'?'Error preparing':'Preparing'));}
  else if(sub.textContent!==row.plain)sub.textContent=row.plain;
 }
+function removeLocalSong(id){
+ library=library.filter(s=>s.id!==id);libraryRows.get(id)?.remove();libraryRows.delete(id);recentShape=null;refreshSongs();
+}
 function songSheet(song,queue){
  const action=menuSheet(song);
  action('next','Play next',()=>queue('/api/queue/next'));
@@ -435,7 +445,7 @@ function songSheet(song,queue){
  if(song.prepared||song.cached){
   action('lyrics','Wrong lyrics or language',()=>pickLyrics(song));
   action('remove','Delete download',async()=>{
-   try{await api(`/api/songs/${song.id}`,{method:'DELETE'});toast(`Deleted ${song.title}`);library=library.filter(s=>s.id!==song.id);libraryRows.get(song.id)?.remove();libraryRows.delete(song.id);refreshSongs();}
+   try{await api(`/api/songs/${song.id}`,{method:'DELETE'});toast(`Deleted ${song.title}`);removeLocalSong(song.id);}
    catch(error){toast(error.message,undefined,'err');}
   },{dim:true});
  }
@@ -626,7 +636,7 @@ async function pickLyrics(song){
  // Search LRCLIB by hand when the automatic lookup found nothing or the wrong song.
  const form=el('form',undefined,'lyric-search'),input=el('input'),go=el('button','Search');
  input.type='search';input.value=`${song.artist} ${song.title}`;input.placeholder='Artist and song title';input.setAttribute('aria-label','Search lyrics');go.type='submit';
- form.append(input,go);form.onsubmit=e=>{e.preventDefault();if(go.disabled)return;input.blur();show(input.value.trim());};
+ form.append(input,go);form.onsubmit=e=>{e.preventDefault();if(go.disabled||applying)return;input.blur();show(input.value.trim());};
  panel.append(head,form,list);
  // Rate-limited or busy: Search counts the wait down and stays off until it is over, rather than being refused again.
  function holdOff(seconds){
@@ -655,7 +665,7 @@ async function pickLyrics(song){
     top.append(el('b',o.language),el('span',[o.track,o.artist,o.album].filter(Boolean).join(', ')),...(o.current?[el('em','In use')]:[]),lines);
     b.append(top,...o.preview.map(line=>el('small',line)),el('small',`${o.lines} lines${gap}`,'count'));
     b.onclick=async()=>{
-     for(const other of list.children)other.disabled=true;list.classList.add('applying');b.classList.add('busy');b.querySelector('.apply')?.remove();haptic(8);
+     for(const other of list.children)other.disabled=true;go.disabled=true;list.classList.add('applying');b.classList.add('busy');b.querySelector('.apply')?.remove();haptic(8);
      const note=el('small',undefined,'apply'),mine={song:song.id,choice:o.id,note};note.setAttribute('role','status');b.append(note);applying=mine;showApplying();
      try{
       const {applied}=await api(`/api/songs/${song.id}/lyrics`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:o.id})}),[said,where]=APPLIED[applied]||APPLIED.saved;
@@ -665,7 +675,7 @@ async function pickLyrics(song){
      }catch(error){
       // Said on the row as well: the toast is gone in seconds and the sheet stays open to try again.
       toast(error.message,undefined,'err');note.textContent=`Lyrics not changed. ${error.message}`;note.classList.add('failed');
-      for(const other of list.children)other.disabled=false;list.classList.remove('applying');b.classList.remove('busy');
+      for(const other of list.children)other.disabled=false;go.disabled=false;list.classList.remove('applying');b.classList.remove('busy');
      }finally{if(applying===mine)applying=null;}
     };
     if(query||first||o.current)list.append(b);else extra.push(b);
@@ -715,7 +725,7 @@ function swipeable(row,song,next){
    await api(`/api/songs/${song.id}`,{method:'DELETE'});
    if(openSwipe===wrap)openSwipe=null;
    if(!REDUCED.matches)await wrap.animate([{height:`${wrap.offsetHeight}px`,opacity:1},{height:'0px',opacity:0,marginBottom:'-8px'}],{duration:300,easing:'cubic-bezier(.3,0,.8,.15)'}).finished;
-   wrap.remove();recentShape=null;toast(`Deleted ${song.title}`);
+   wrap.remove();removeLocalSong(song.id);toast(`Deleted ${song.title}`);
    if(!$('recent').children.length)loadRecent();
   }catch(error){toast(error.message,undefined,'err');closeSwipe();}finally{del.disabled=false;}
  };

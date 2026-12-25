@@ -22,6 +22,10 @@ Notable changes to KTVibes. To get the latest version, see [Updating](README.md#
 - Undoing a removal works even if the song's download was deleted in between.
 - If a song's audio fails to load, the TV tries once more and then skips it, instead of stopping there.
 - Lyrics no longer start during a music video's silent intro when the song is then sung without pauses, as in BIGBANG's Lies. Saved songs are timed again the next time they are queued. *(Reported by [Taeyoung Park](https://github.com/simplegggg1).)*
+- Dragging a song to reorder the queue on the remote now sends the new order instead of moving it twice.
+- The Classic remote no longer shows the Default-only lyrics button, which previously locked scrolling when tapped, and offline songbook taps no longer show a false success toast or clear dialed digits.
+- Switching lyrics on the currently playing song updates an incompatible pronunciation guide (such as kana to romanization) right away.
+- Skipping an errored song on the TV no longer suppresses audio retry recovery on the next song, and leaving Classic theme during the score screen hides the score cleanly.
 
 ## [0.9.3] - 2026-12-21
 

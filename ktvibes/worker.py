@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import suppress
 import hashlib
 import json
 import logging
@@ -29,8 +30,9 @@ def reporter(state, item, step, fields=("step", "progress")):
             item[fields[1]] = fraction
             if loop.time() - last[0] >= 0.5:
                 last[0] = loop.time()
-                asyncio.ensure_future(state.broadcast())
-        loop.call_soon_threadsafe(apply)
+                asyncio.ensure_future(state.broadcast(persist=False))
+        with suppress(RuntimeError):
+            loop.call_soon_threadsafe(apply)
     return report
 
 def missing_tools() -> list[str]:
@@ -39,9 +41,7 @@ def missing_tools() -> list[str]:
     return [name for name, exe in (("ffmpeg", "ffmpeg"), ("ffprobe", "ffprobe"), ("Node.js", "node")) if not shutil.which(exe)]
 
 def save_meta(folder: Path, meta: dict):
-    temporary = folder / "meta.tmp"
-    temporary.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
-    temporary.replace(folder / "meta.json")
+    songbook.write_json(folder / "meta.json", meta, indent=2)
 
 def fetch_video(video_id, folder):
     """Runs alongside the audio work; a missing video only means the stage background."""
@@ -56,9 +56,7 @@ def add_guides(lines: list[dict]) -> list[dict]:
     return lyrics.add_kana(lyrics.add_jyutping(guides.add_hangul(lyrics.add_korean_romanization(lyrics.add_pinyin(lyrics.add_romaji(lines))))))
 
 def save_timed(folder: Path, key: str, aligned: bool, lines: list[dict]):
-    temporary = folder / "timed.tmp"
-    temporary.write_text(json.dumps({"key": key, "aligned": aligned, "guides": GUIDES_VERSION, "lines": lines}, ensure_ascii=False), encoding="utf-8")
-    temporary.replace(folder / "timed.json")
+    songbook.write_json(folder / "timed.json", {"key": key, "aligned": aligned, "guides": GUIDES_VERSION, "lines": lines})
 
 def timed_lyrics(folder: Path, raw: str, samples_path: Path, lines: list[dict], progress=None) -> list[dict]:
     """Word timing and guides for these lyrics, reused from timed.json when the LRC text is unchanged."""
@@ -102,9 +100,6 @@ def timed_lyrics(folder: Path, raw: str, samples_path: Path, lines: list[dict], 
 class Removed(Exception):
     """The song left the queue while it was being prepared."""
 
-# Video downloads still running, by video id: a song queued again reuses its download instead of starting a second.
-videos = {}
-
 def warm_models():
     """Both models take seconds to load; load them while the server starts, not when the first song is queued."""
     from . import separate as separation
@@ -117,12 +112,14 @@ def warm_models():
 async def add_video(state, item, folder: Path, video):
     """Songs don't wait for their video: the TV starts on the stage background and shows it once it lands."""
     await asyncio.wait({video})  # not `await video`: other entries for this song may share the download
-    if video.cancelled():
+    if video.cancelled() or video.exception():
+        return
+    if item is not state.current and item not in state.upcoming:
         return
     if warning := video.result():
         item["video_warning"] = warning
     item["video"] = (folder / "video.mp4").is_file()
-    await state.broadcast()
+    await state.broadcast(persist=False)
 
 async def run(state, cache: Path):
     background = set()  # video downloads and what follows them; they outlive their song's preparation, not the server
@@ -138,8 +135,10 @@ async def prepare(state, cache: Path, background: set):
         background.add(task)
         task.add_done_callback(background.discard)
         return task
-    warming = asyncio.create_task(asyncio.to_thread(warm_models))  # noqa: F841 (held so the task isn't collected)
+    start(asyncio.to_thread(warm_models))
     one_video = asyncio.Semaphore(1)
+    # Video downloads still running, by video id: a song queued again reuses its download instead of starting a second.
+    videos = {}
     async def next_video(video_id, folder):
         # One at a time, so videos for a long queue don't crowd out the audio the next song needs.
         async with one_video:
@@ -165,9 +164,11 @@ async def prepare(state, cache: Path, background: set):
             same = meta.get("lyrics_identity") == identity
             # The (larger, optional) video downloads alongside, and may land after the song has started.
             if state.video_download == "on" and not (folder / "video.mp4").is_file():
-                video = videos.get(item["id"])
+                video_id = item["id"]
+                video = videos.get(video_id)
                 if video is None or video.done():
-                    video = videos[item["id"]] = start(next_video(item["id"], folder))
+                    video = videos[video_id] = start(next_video(video_id, folder))
+                    video.add_done_callback(lambda t, vid=video_id: videos.pop(vid, None) if videos.get(vid) is t else None)
                 start(add_video(state, item, folder, video))
             if not stems.ready(folder):
                 # Songs cached as WAV or FLAC convert in seconds instead of separating again.
@@ -199,11 +200,11 @@ async def prepare(state, cache: Path, background: set):
             item["gain"] = float(meta.get("stem_gain") or 1)
             item["status"], item["step"], item["progress"] = "syncing", None, None
             await state.broadcast()
-            cached = (folder / "lyrics.lrc").read_text(encoding="utf-8") if (folder / "lyrics.lrc").is_file() else ""
+            cached = (folder / "lyrics.lrc").read_text(encoding="utf-8", errors="replace") if (folder / "lyrics.lrc").is_file() else ""
             raw = ""
-            if same and lyrics.parse_lrc(cached):
+            if same and (parsed := lyrics.parse_lrc(cached)):
                 raw = cached
-                item["lyrics"] = lyrics.parse_lrc(cached)
+                item["lyrics"] = parsed
             elif same and time.time() - meta.get("lyrics_checked", 0) < LYRICS_RECHECK:
                 pass  # LRCLIB had none recently; "Lyrics language…" on the remote still searches
             else:
@@ -246,7 +247,7 @@ async def prepare(state, cache: Path, background: set):
             item["video"] = (folder / "video.mp4").is_file()
             item["offset"] = float(meta.get("lyric_offset") or 0)
             meta.update(duration=item["duration"], artist=item["artist"], title=item["title"])
-            item["number"] = songbook.assign(cache, meta)
+            item["number"] = await asyncio.to_thread(songbook.assign, cache, meta)
             save_meta(folder, meta)
             check()
             item["status"], item["step"], item["progress"] = "ready", None, None
