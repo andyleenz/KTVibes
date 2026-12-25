@@ -6,11 +6,11 @@ from pathlib import Path
 import re
 import time
 import uuid
-from . import songbook
+from . import chinese, songbook
 from .lyrics import GUIDE_SLOTS, cantonese
 
 DISPLAY = {"video_mode": ("show", "blur", "hide"), "lyric_mode": ("two", "scroll", "off"), "theme": ("default", "classic"),
-           "video_download": ("on", "off")}
+           "video_download": ("on", "off"), "chinese": ("original", "simplified", "traditional")}
 def following(options, current):
     """The option after `current`, wrapping round: what a "cycle" control switches to."""
     return options[(options.index(current) + 1) % len(options)]
@@ -48,6 +48,7 @@ class State:
         self.video_mode = "show"  # show | blur | hide: blur suits lyric videos, whose own lyrics clash
         self.video_download = "on"  # on | off: off saves a slow connection; videos already downloaded still play
         self.lyric_mode = "two"  # two (classic two-line KTV) | scroll | off
+        self.chinese = "original"  # original | simplified | traditional: characters for Mandarin lyrics
         self.theme = "default"  # default | classic (Korean noraebang look, with a room timer)
         self.room_ends = None  # unix time a Classic room's singing time runs out
         self.speed = 1.0  # playback tempo, 0.5-1.5; pitch is kept
@@ -73,6 +74,10 @@ class State:
             return list(GUIDES)
         return ["off"] + [mode for mode, slot in GUIDE_SLOTS.items() if any(len(u) > slot and u[slot] for u in units)]
 
+    def shown_lyrics(self):
+        """The current song's lyrics as the screens should draw them."""
+        return self.current and chinese.convert(self.current.get("lyrics", []), self.chinese)
+
     def time_up(self):
         return self.room_ends is not None and time.time() >= self.room_ends
 
@@ -80,7 +85,7 @@ class State:
         """Lyrics are large and only the TV draws them, so broadcasts leave them out (see broadcast)."""
         brief = lambda item: item if lyrics or item is None else {k: v for k, v in item.items() if k != "lyrics"}
         return {"current": brief(self.current), "upcoming": [brief(i) for i in self.upcoming], "playing": self.playing,
-                "offset": self.offset, "vocal": self.vocal, "music": self.music, "guide": self.guide, "guides": self.guides(), "lyric_scale": self.lyric_scale, "video_mode": self.video_mode, "video_download": self.video_download, "lyric_mode": self.lyric_mode, "theme": self.theme, "room_ends": self.room_ends, "time_up": self.time_up(), "speed": self.speed, "key": self.key, "seek_id": self.seek_id, "position": self.position,
+                "offset": self.offset, "vocal": self.vocal, "music": self.music, "guide": self.guide, "guides": self.guides(), "lyric_scale": self.lyric_scale, "video_mode": self.video_mode, "video_download": self.video_download, "lyric_mode": self.lyric_mode, "theme": self.theme, "chinese": self.chinese, "room_ends": self.room_ends, "time_up": self.time_up(), "speed": self.speed, "key": self.key, "seek_id": self.seek_id, "position": self.position,
                 "transition_until": self.transition_until, "server_time": time.time(),
                 "player_connected": self.player is not None, "player_audio": self.player is not None and self.audio,
                 "revision": self.revision, "build": self.build}
@@ -95,6 +100,7 @@ class State:
         # Before play history existed, fall back to whatever seed() knows (e.g. cache timestamps).
         self.played = saved["played"] if isinstance(saved.get("played"), dict) else seed()
         self.theme = saved.get("theme") if saved.get("theme") in DISPLAY["theme"] else "default"
+        self.chinese = saved.get("chinese") if saved.get("chinese") in DISPLAY["chinese"] else "original"
         self.video_download = "off" if saved.get("video_download") == "off" else "on"
         self.room_ends = float(saved["room_ends"]) if self.theme == "classic" and isinstance(saved.get("room_ends"), (int, float)) else None
         entries = saved.get("upcoming", [])
@@ -113,7 +119,7 @@ class State:
         brief = lambda i: {"id": i["id"], "artist": i["artist"], "title": i["title"]}
         data = {"current": self.current and {**brief(self.current), "position": self.position},
                 "upcoming": [brief(i) for i in self.upcoming if i["status"] != "error"], "played": self.played,
-                "theme": self.theme, "room_ends": self.room_ends, "video_download": self.video_download}
+                "theme": self.theme, "room_ends": self.room_ends, "video_download": self.video_download, "chinese": self.chinese}
         temporary = self.path.with_suffix(".tmp")
         temporary.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
         temporary.replace(self.path)
@@ -128,14 +134,14 @@ class State:
                 except OSError:
                     pass  # a full disk should not stop the party
             message = {"type": "state", **self.snapshot(lyrics=False)}
-            current, lines = self.current, self.current and self.current.get("lyrics", [])
+            current = self.current
             version = current and (current["key"], current.get("lyrics_rev", 0))
             async def deliver(ws):
                 # A TV gets the current song's lyrics once per version (and again after reconnecting).
                 out = message
                 if self.clients.get(ws) == "tv":
                     if version and self.lyrics_sent.get(ws) != version:
-                        out = {**message, "current": {**message["current"], "lyrics": lines}}
+                        out = {**message, "current": {**message["current"], "lyrics": self.shown_lyrics()}}
                     if ws is not self.player:
                         out = {**out, "standby": True}  # another TV has the stage; this page only watches
                 if await self.send(ws, out):
@@ -339,6 +345,9 @@ class State:
                 raise ValueError(f"Unknown {action.replace('_', ' ')}")
             if action == "lyric_mode" and self.theme == "classic":
                 value = "two"  # Classic always shows two lines (a TV restoring its own setting must not fail)
+            if action == "chinese" and value != self.chinese and self.current:
+                # A new lyrics version makes the TV and the remotes fetch and redraw them.
+                self.current["lyrics_rev"] = self.current.get("lyrics_rev", 0) + 1
             setattr(self, action, value)
             if action == "theme":
                 if value == "classic":

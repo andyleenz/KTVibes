@@ -28,6 +28,7 @@
 - **Party-friendly display.** Blur or hide the music video, show lyrics as two karaoke lines (the default) or a scrolling list, or hide them.
 - **Slow connection?** Turn off **Download videos** in the remote's settings. New songs then download only their audio; videos you already have still play.
 - **Phone remote.** Scan the QR code on the TV to join. Everyone shares one queue: reorder, undo removals, and re-add recent songs. The TV shows a popup card for every change.
+- **Simplified or traditional.** Show Mandarin lyrics in either script, from the remote's lyric settings.
 - **Lyrics picker.** If a song has lyrics in several languages or editions (e.g. a K-pop song's Japanese release), choose which one to show. If none were found, or the wrong song came up, search LRCLIB by hand from the remote.
 
 <p align="center">

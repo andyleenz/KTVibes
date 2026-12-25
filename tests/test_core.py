@@ -6,6 +6,7 @@ import tempfile
 import time
 import unittest
 import unittest.mock
+from ktvibes import chinese
 from ktvibes.lyrics import parse_lrc
 from ktvibes.youtube import is_music, parse_title
 from ktvibes.queue import State
@@ -1245,3 +1246,24 @@ class MusicEndTest(unittest.TestCase):
             self.stem(folder, 5, 4)
             (Path(folder) / "vocals.opus").write_bytes(b"not audio")
             self.assertIsNone(stems.song_end(Path(folder)))
+
+class ChineseScriptTests(unittest.TestCase):
+    def lines(self, *texts):
+        return [{"t": n, "text": text, "units": [[c, n, n + 1, "guide"] for c in text]} for n, text in enumerate(texts)]
+
+    def test_converts_text_and_units_but_keeps_timing_and_guides(self):
+        source = self.lines("童話裡的頭髮")
+        shown = chinese.convert(source, "simplified")
+        self.assertEqual(shown[0]["text"], "童话里的头发")
+        self.assertEqual("".join(u[0] for u in shown[0]["units"]), "童话里的头发")
+        self.assertEqual([u[1:] for u in shown[0]["units"]], [u[1:] for u in source[0]["units"]])
+        self.assertEqual(source[0]["text"], "童話裡的頭髮")  # the cached lines are left alone
+
+    def test_traditional_picks_the_character_by_its_word(self):
+        self.assertEqual(chinese.convert(self.lines("头发出发"), "traditional")[0]["text"], "頭髮出發")
+
+    def test_original_japanese_and_cantonese_are_left_as_they_are(self):
+        for lines, mode in ((self.lines("童話"), "original"), (self.lines("恋の話を聞いて"), "simplified"),
+                            (self.lines("我哋嘅說話", "唔好講"), "simplified")):
+            self.assertIs(chinese.convert(lines, mode), lines)
+
