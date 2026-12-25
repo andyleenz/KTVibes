@@ -1320,3 +1320,38 @@ class WhisperAlignTests(unittest.TestCase):
         self.assertGreaterEqual(units[0][1], 107.83)
         self.assertLessEqual(units[0][1], 108.13)
         self.assertGreaterEqual(units[-1][2] - units[0][1], 1.5)
+
+    def test_clean_words_snaps_edge_outlier_and_align_rejects_backward_jump(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import numpy as np
+        from ktvibes import whisper_align
+
+        snapped = whisper_align._clean_words([
+            ("I ", 120.2, 120.4, 0.08),
+            ("only ", 122.7, 123.1, 0.9),
+            ("wanted", 123.1, 123.6, 0.9),
+        ])
+        self.assertAlmostEqual(snapped[0][1], 122.5, delta=0.05)
+
+        class FakeModel:
+            def align(self, audio, text, **kwargs):
+                self.kwargs = kwargs
+                return SimpleNamespace(segments=[
+                    SimpleNamespace(words=[("first ", 10.0, 10.5, 0.9), ("line", 10.5, 11.2, 0.9)]),
+                    SimpleNamespace(words=[("jumped ", 4.0, 4.5, 0.9), ("back", 4.5, 5.2, 0.9)]),
+                    SimpleNamespace(words=[("third ", 12.0, 12.5, 0.9), ("line", 12.5, 13.2, 0.9)]),
+                ])
+
+        fake = FakeModel()
+        lines = [
+            {"t": 10.0, "text": "first line"},
+            {"t": 11.5, "text": "jumped back"},
+            {"t": 12.0, "text": "third line"},
+        ]
+        with patch.object(whisper_align, "_load", return_value=fake), \
+             patch.object(whisper_align, "_detect_language", return_value="en"), \
+             patch.object(whisper_align, "_trim_leading_silence", side_effect=lambda a, *args, **kw: (a, 0.0)):
+            aligned = whisper_align.align(lines, np.zeros(16000 * 16, dtype=np.float32), 16000)
+        self.assertFalse(fake.kwargs["fast_mode"])
+        self.assertEqual(aligned, {0, 2})

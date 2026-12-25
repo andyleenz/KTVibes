@@ -252,12 +252,12 @@ def _clean_words(words, offset_s: float = 0.0) -> list[tuple[str, float, float, 
     if len(out) >= 2:
         w0, s0, e0, p0 = out[0]
         _, s1, _, _ = out[1]
-        if p0 < 0.05 and (s1 - e0) > 2.0:
+        if p0 < 0.15 and (s1 - e0) > 1.5:
             ns = max(0.0, s1 - 0.2)
             out[0] = (w0, ns, max(ns, s1), p0)
         wl, sl, el, pl = out[-1]
         _, _, ep, _ = out[-2]
-        if pl < 0.05 and (sl - ep) > 2.0:
+        if pl < 0.15 and (sl - ep) > 1.5:
             out[-1] = (wl, ep, ep + 0.2, pl)
     return _redistribute_collapsed(out)
 
@@ -473,20 +473,25 @@ def align(lines: list[dict], samples, rate: int, progress=None) -> set[int]:
                 language=lang,
                 original_split=True,
                 token_step=100,
-                fast_mode=True,
+                fast_mode=False,
                 verbose=None,
             )
             if len(result.segments) != len(lead_indices):
                 raise RuntimeError(
                     f"Whisper segment count mismatch: got {len(result.segments)}, expected {len(lead_indices)}"
                 )
+            prev_start = None
             for pos, index in enumerate(lead_indices):
                 lrc_dur = max(0.5, lyrics.line_end(lines, index) - lines[index]["t"])
                 cw = _clean_words(result.segments[pos].words, trim_s)
                 if _validate_segment(cw, lrc_dur):
-                    lines[index]["units"] = map_words_to_units(lines[index]["text"], cw)
+                    units = map_words_to_units(lines[index]["text"], cw)
+                    if units and prev_start is not None and units[0][1] < prev_start - 0.5:
+                        continue  # reject backward jump onto an earlier repeated line
+                    lines[index]["units"] = units
                     aligned.add(index)
-                    drifts[index] = lines[index]["units"][0][1] - lines[index]["t"]
+                    drifts[index] = units[0][1] - lines[index]["t"]
+                    prev_start = units[0][1]
 
         if progress:
             progress(0.9)
