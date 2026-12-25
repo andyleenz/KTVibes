@@ -64,3 +64,15 @@ export function livePosition(s,now=Date.now()/1000){
  if(!s.current)return 0;
  return Math.min(Math.max(s.floor,predicted(s,now)),s.current.duration||Infinity);
 }
+// Smooth video sync: never interrupt a buffering/seeking decoder (prevents DECODER_UNDERFLOW
+// seek storms); nudge playbackRate gently for moderate drift and hard-seek only for large drift.
+export function videoSyncAction(videoTime,audioTime,readyState,seeking,now,lastSync,baseSpeed=1){
+ if(readyState<3||seeking)return {seek:false,rate:baseSpeed};
+ const drift=audioTime-videoTime,abs=Math.abs(drift);
+ if(abs>2.5&&now-lastSync>=3000)return {seek:true,rate:baseSpeed};
+ if(abs>0.15){
+  const rate=Math.max(0.5,Math.min(2,baseSpeed*(drift>0?1.06:0.94)));
+  return {seek:false,rate};
+ }
+ return {seek:false,rate:baseSpeed};
+}
