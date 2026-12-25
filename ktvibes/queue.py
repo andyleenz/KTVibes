@@ -26,7 +26,9 @@ SCORE_HOLD = 5  # Classic: the score shows this long when a song is sung to the 
 ROOM_MINUTES = 30  # a Classic room starts with this much singing time
 
 def number(value) -> float:
-    """Control values arrive as JSON; reject text and NaN/inf before clamping."""
+    """Control values arrive as JSON; reject booleans, text and NaN/inf before clamping."""
+    if isinstance(value, bool):
+        raise ValueError("Expected a finite number")
     result = float(value)
     if not math.isfinite(result):
         raise ValueError("Expected a finite number")
@@ -65,6 +67,7 @@ class State:
         self.saved_at = 0.0
         self.build = ""  # fingerprint of the web app files; open pages reload when it changes
         self.lyrics_sent = {}  # TV socket -> (song key, lyrics_rev) of the lyrics it already has
+        self.relyric_tokens = {}  # video id -> active choose_lyrics request token
 
     def guides(self):
         """Guide modes with something to show for the current song (all of them when idle)."""
@@ -92,18 +95,36 @@ class State:
             saved = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             saved = {}
+        if not isinstance(saved, dict):
+            saved = {}
         # Before play history existed, fall back to whatever seed() knows (e.g. cache timestamps).
-        self.played = saved["played"] if isinstance(saved.get("played"), dict) else seed()
+        if isinstance(saved.get("played"), dict):
+            self.played = {k: float(v) for k, v in saved["played"].items()
+                           if isinstance(k, str) and isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)}
+        else:
+            self.played = seed()
         self.theme = saved.get("theme") if saved.get("theme") in DISPLAY["theme"] else "default"
         self.video_download = "off" if saved.get("video_download") == "off" else "on"
-        self.room_ends = float(saved["room_ends"]) if self.theme == "classic" and isinstance(saved.get("room_ends"), (int, float)) else None
-        entries = saved.get("upcoming", [])
-        if saved.get("current"):
-            entries = [saved["current"], *entries]
+        raw_ends = saved.get("room_ends")
+        self.room_ends = (float(raw_ends) if self.theme == "classic" and isinstance(raw_ends, (int, float))
+                          and not isinstance(raw_ends, bool) and math.isfinite(raw_ends) else None)
+        entries = saved.get("upcoming") if isinstance(saved.get("upcoming"), list) else []
+        saved_current = saved.get("current") if isinstance(saved.get("current"), dict) else None
+        if saved_current:
+            entries = [saved_current, *entries]
+        seen = set()
         for entry in entries:
-            item = self.entry(entry["id"], entry["artist"], entry["title"])
-            if entry is saved.get("current"):
-                item["resume"] = float(entry.get("position") or 0)
+            if not isinstance(entry, dict):
+                continue
+            video_id, artist, title = entry.get("id"), entry.get("artist"), entry.get("title")
+            if not (isinstance(video_id, str) and isinstance(artist, str) and isinstance(title, str)) or video_id in seen:
+                continue
+            seen.add(video_id)
+            item = self.entry(video_id, artist, title)
+            if entry is saved_current:
+                raw_pos = entry.get("position")
+                item["resume"] = (max(0.0, float(raw_pos)) if isinstance(raw_pos, (int, float))
+                                  and not isinstance(raw_pos, bool) and math.isfinite(raw_pos) else 0.0)
             self.upcoming.append(item)
         self.wake.set()
 
@@ -114,9 +135,7 @@ class State:
         data = {"current": self.current and {**brief(self.current), "position": self.position},
                 "upcoming": [brief(i) for i in self.upcoming if i["status"] != "error"], "played": self.played,
                 "theme": self.theme, "room_ends": self.room_ends, "video_download": self.video_download}
-        temporary = self.path.with_suffix(".tmp")
-        temporary.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-        temporary.replace(self.path)
+        songbook.write_json(self.path, data)
 
     async def broadcast(self, persist=True):
         async with self.broadcast_lock:
@@ -133,12 +152,13 @@ class State:
             async def deliver(ws):
                 # A TV gets the current song's lyrics once per version (and again after reconnecting).
                 out = message
-                if self.clients.get(ws) == "tv":
+                is_tv = self.clients.get(ws) == "tv"
+                if is_tv:
                     if version and self.lyrics_sent.get(ws) != version:
                         out = {**message, "current": {**message["current"], "lyrics": lines}}
                     if ws is not self.player:
                         out = {**out, "standby": True}  # another TV has the stage; this page only watches
-                if await self.send(ws, out):
+                if await self.send(ws, out) and is_tv:
                     self.lyrics_sent[ws] = version
             await asyncio.gather(*(deliver(ws) for ws in list(self.clients)))
 
@@ -170,6 +190,15 @@ class State:
         self.transition_until = time.time() + BREATHER + (SCORE_HOLD if scored and self.theme == "classic" else 0)
         self.promote()
 
+    def pick_guide(self):
+        """Follow the current song's language for romanization/jyutping, and fall back if the active
+        guide has nothing to show for this song's lyrics."""
+        if not self.current:
+            return
+        modes = self.guides()
+        if self.guide in ("latin", "jyutping") or len(modes) > 1 and self.guide not in modes:
+            self.guide = "jyutping" if cantonese(self.current.get("lyrics") or []) and "jyutping" in modes else "latin"
+
     def promote(self):
         if self.time_up():
             return  # the song on stage finishes; the next waits for more time
@@ -184,12 +213,7 @@ class State:
                 if len(self.played) > HISTORY:
                     self.played = dict(sorted(self.played.items(), key=lambda p: p[1])[-HISTORY:])
                 self.offset = candidate.get("offset", 0)
-                # Cantopop reads in jyutping, Mandarin in pinyin: follow the song when on either.
-                # A guide the new song has nothing for (kana on a Korean song) goes back to romanization;
-                # a song with no guides at all (no lyrics) leaves the room's choice alone.
-                modes = self.guides()
-                if self.guide in ("latin", "jyutping") or len(modes) > 1 and self.guide not in modes:
-                    self.guide = "jyutping" if cantonese(candidate.get("lyrics") or []) and "jyutping" in modes else "latin"
+                self.pick_guide()
 
     @staticmethod
     def entry(video_id, artist, title):
@@ -202,13 +226,13 @@ class State:
             return
         self.current["offset"] = self.offset
         meta_path = self.path.parent / self.current["id"] / "meta.json"
+        meta = songbook.read(meta_path)
+        if meta is None:
+            return
+        meta["lyric_offset"] = self.offset
         try:
-            meta = json.loads(meta_path.read_text(encoding="utf-8"))
-            meta["lyric_offset"] = self.offset
-            temporary = meta_path.with_suffix(".tmp")
-            temporary.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
-            temporary.replace(meta_path)
-        except (OSError, ValueError):
+            songbook.write_json(meta_path, meta, indent=2)
+        except OSError:
             pass
 
     def take_back(self):
@@ -273,8 +297,9 @@ class State:
         if action in ("ended", "progress"):
             if sender is not self.player or not self.current or message.get("key") != self.current["key"]:
                 return
-        if action == "skip" and "key" in message and message["key"] != (self.current and self.current["key"]):
-            return  # two phones skipped the same song: the second must not skip the next one
+        if action == "skip":
+            if not self.current or ("key" in message and message["key"] != self.current["key"]):
+                return  # nothing on stage, or two phones skipped the same song
         if action == "react":
             # A cheer goes straight to the TV and changes nothing, so there is nothing to save or broadcast.
             if message.get("value") not in REACTIONS:
@@ -292,7 +317,7 @@ class State:
             return
         if action == "reserve":
             wanted = int(number(message.get("number")))
-            found = self.path and songbook.find(self.path.parent, wanted)
+            found = self.path and await asyncio.to_thread(songbook.find, self.path.parent, wanted)
             if not found:
                 raise ValueError(f"No song {wanted}")
             video_id, meta = found
@@ -382,7 +407,7 @@ class State:
             item.update(status="queued", error=None, step=None, progress=None)
         elif action == "reorder":
             keys = message.get("keys", [])
-            if len(keys) != len(self.upcoming) or set(keys) != {i["key"] for i in self.upcoming}:
+            if not isinstance(keys, list) or len(keys) != len(self.upcoming) or set(keys) != {i["key"] for i in self.upcoming}:
                 raise ValueError("Queue changed; try reordering again")
             items = {i["key"]: i for i in self.upcoming}
             self.upcoming = [items[k] for k in keys]

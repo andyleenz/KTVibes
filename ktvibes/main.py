@@ -7,6 +7,7 @@ import shutil
 from pathlib import Path
 import socket
 import math
+import uuid
 import qrcode
 import qrcode.image.svg
 from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
@@ -18,7 +19,7 @@ from . import lyrics, songbook, stems, worker, youtube
 
 ROOT = Path(__file__).resolve().parent.parent
 CACHE = Path(os.environ.get("KTVIBES_CACHE", ROOT / "cache"))
-PORT = int(os.environ.get("KTVIBES_PORT", 8765))
+PORT = int(os.environ.get("KTVIBES_PORT") or 8765)
 state = State()
 
 @asynccontextmanager
@@ -92,7 +93,7 @@ async def search(q: str = Query(min_length=1, max_length=200), page: int = Query
     except Exception as exc:
         raise HTTPException(502, f"YouTube search failed: {youtube.explain(exc)}") from exc
     # Prepared songs start right away; the remote marks them.
-    cached = prepared_songs()
+    cached = await asyncio.to_thread(prepared_songs)
     return [{**result, "cached": result["id"] in cached} for result in results]
 
 class Song(BaseModel):
@@ -126,7 +127,7 @@ def prepared_songs() -> dict:
 @app.get("/api/recent")
 async def recent(limit: int = Query(20, ge=1, le=50)):
     """Songs that went on stage, most recent first, so the remote can re-queue them without a search."""
-    songs = prepared_songs()
+    songs = await asyncio.to_thread(prepared_songs)
     played = sorted((when, video_id) for video_id, when in state.played.items() if video_id in songs)
     return [{k: v for k, v in songs[video_id].items() if k != "prepared"} for _, video_id in reversed(played[-limit:])]
 
@@ -134,21 +135,26 @@ async def recent(limit: int = Query(20, ge=1, le=50)):
 async def songbook_list():
     """Prepared songs by songbook number, for the remote's keypad and library (with when each was prepared, for 신곡,
     and last sung, for Recent)."""
-    return sorted(({**s, "played": state.played.get(s["id"])} for s in prepared_songs().values() if s.get("number")),
+    songs = await asyncio.to_thread(prepared_songs)
+    return sorted(({**s, "played": state.played.get(s["id"])} for s in songs.values() if s.get("number")),
                   key=lambda s: s["number"])
+
+def _ambient_ids() -> list[str]:
+    return sorted(path.parent.name for path in CACHE.glob("*/video.mp4") if youtube.ID.fullmatch(path.parent.name) and stems.prepared(path.parent))
 
 @app.get("/api/ambient")
 async def ambient():
     """Cached music videos the TV loops, muted, behind an empty stage: only songs that were prepared,
     so a video left behind by a failed download never shows up between songs."""
-    return sorted(path.parent.name for path in CACHE.glob("*/video.mp4") if youtube.ID.fullmatch(path.parent.name) and stems.prepared(path.parent))
+    return await asyncio.to_thread(_ambient_ids)
 
 def song_meta(video_id: str) -> tuple[Path, dict]:
     folder = CACHE / video_id
-    if not youtube.ID.fullmatch(video_id) or not (folder / "meta.json").is_file():
+    meta_path = folder / "meta.json"
+    if not youtube.ID.fullmatch(video_id) or not meta_path.is_file():
         raise HTTPException(404, "Song not found")
-    meta = json.loads((folder / "meta.json").read_text(encoding="utf-8"))
-    if not meta.get("artist") or not meta.get("title") or not meta.get("duration"):
+    meta = songbook.read(meta_path)
+    if not meta or not meta.get("artist") or not meta.get("title") or not meta.get("duration"):
         raise HTTPException(409, "This song isn't fully prepared yet")
     return folder, meta
 
@@ -172,7 +178,7 @@ async def lyric_options(video_id: str, q: str = Query("", max_length=200)):
     """Every LRCLIB version that fits the song, best first, so the remote can pick a language or edition.
     With `q`, a free-text search instead, for songs the automatic lookup missed or got wrong."""
     folder, meta = song_meta(video_id)
-    current = (folder / "lyrics.lrc").read_text(encoding="utf-8") if (folder / "lyrics.lrc").is_file() else ""
+    current = (folder / "lyrics.lrc").read_text(encoding="utf-8", errors="replace") if (folder / "lyrics.lrc").is_file() else ""
     try:
         found = await (lyrics.search(q.strip(), meta["duration"]) if q.strip() else
                        lyrics.candidates(meta["artist"], meta["title"], meta["duration"], (meta.get("source_title") or "",), exhaustive=True))
@@ -197,8 +203,11 @@ async def choose_lyrics(video_id: str, choice: LyricChoice):
     "stage", "queue" or "saved". While that runs its entry carries `relyric`, so every screen can show progress."""
     folder, _ = song_meta(video_id)
     busy = HTTPException(409, "This song is still being prepared. Try again once it's ready.")
+    superseded = HTTPException(409, "Someone picked other lyrics for this song")
     if state.preparing(video_id):
         raise busy
+    token = uuid.uuid4().hex
+    state.relyric_tokens[video_id] = token
     target = state.loaded(video_id)
     try:
         if target:
@@ -208,14 +217,17 @@ async def choose_lyrics(video_id: str, choice: LyricChoice):
             chosen = await lyrics.record(choice.id)
         except Exception as exc:
             raise lrclib_failed(exc) from exc
+        if state.relyric_tokens.get(video_id) != token:
+            raise superseded
         if not chosen or not lyrics.STAMP.search(chosen.get("syncedLyrics") or ""):
             raise HTTPException(404, "That lyrics version is no longer available")
         raw = chosen["syncedLyrics"]
         if state.preparing(video_id):
             raise busy
-        target = target or state.loaded(video_id)
+        if target is None and (target := state.loaded(video_id)):
+            target.update(relyric=choice.id, relyric_progress=None)
+            await state.broadcast(persist=False)
         if target:
-            target["relyric"] = target.get("relyric") or choice.id
             try:
                 lines = await asyncio.to_thread(worker.timed_lyrics, folder, raw, stems.path(folder, "vocals"), lyrics.parse_lrc(raw),
                                                 worker.reporter(state, target, choice.id, ("relyric", "relyric_progress")))
@@ -223,8 +235,10 @@ async def choose_lyrics(video_id: str, choice: LyricChoice):
             except Exception as exc:
                 worker.log.exception("Could not time the chosen lyrics for %s", video_id)
                 raise HTTPException(500, "Couldn't time these lyrics to the song. The old ones are still in place.") from exc
-            if target.get("relyric") != choice.id:
-                raise HTTPException(409, "Someone picked other lyrics for this song")
+            if state.relyric_tokens.get(video_id) != token or target.get("relyric") != choice.id:
+                raise superseded
+        elif state.relyric_tokens.get(video_id) != token:
+            raise superseded
         folder, meta = song_meta(video_id)  # read again: it may have changed while the words were timed
         (folder / "lyrics.lrc").write_text(raw, encoding="utf-8")
         meta["lyrics_identity"] = [meta["artist"], meta["title"]]
@@ -235,14 +249,17 @@ async def choose_lyrics(video_id: str, choice: LyricChoice):
             target.update(lyrics=lines, lyrics_rev=target.get("lyrics_rev", 0) + 1, offset=0)
             if target is state.current:
                 applied, state.offset = "stage", 0
+                state.pick_guide()
             elif any(item is target for item in state.upcoming):
                 applied = "queue"
         return {"saved": choice.id, "applied": applied}
     finally:
-        if target and target.get("relyric") == choice.id:
-            del target["relyric"]
-            target.pop("relyric_progress", None)
-            await state.broadcast()
+        if state.relyric_tokens.get(video_id) == token:
+            state.relyric_tokens.pop(video_id, None)
+            if target and target.get("relyric") == choice.id:
+                del target["relyric"]
+                target.pop("relyric_progress", None)
+                await state.broadcast()
 
 @app.delete("/api/songs/{video_id}")
 async def delete_song(video_id: str):
@@ -319,8 +336,8 @@ async def websocket(ws: WebSocket):
     await state.broadcast()
     try:
         while True:
-            message = await ws.receive_json()
             try:
+                message = await ws.receive_json()
                 if not isinstance(message, dict):
                     raise ValueError("Expected a control object")
                 for field in ("value", "delta", "position", "minutes"):
@@ -329,7 +346,7 @@ async def websocket(ws: WebSocket):
                         raise ValueError("Expected a finite number")
                 await state.control(message, ws)
             except (ValueError, TypeError, KeyError) as exc:
-                await ws.send_json({"type": "error", "message": str(exc)})
+                await state.send(ws, {"type": "error", "message": str(exc)})
     except (WebSocketDisconnect, RuntimeError):
         pass
     finally:

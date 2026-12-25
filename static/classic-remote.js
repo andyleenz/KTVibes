@@ -68,7 +68,8 @@ export function classicRemote({send,toast,haptic,swipeable}){
  $('hs-clear').onclick=()=>{haptic(6);if(ui.digits)dial('');};
  function reserve(next){
   if(!ui.digits){toast('번호를 먼저 누르세요 · Dial a number first');return;}
-  haptic([10,40,10]);send({action:'reserve',number:Number(ui.digits),...(next?{next:true}:{})});toast(`${ui.digits} ${next?'우선예약':'예약'}`);ui.digits='';showLcd();
+  if(!send({action:'reserve',number:Number(ui.digits),...(next?{next:true}:{})}))return;
+  haptic([10,40,10]);toast(`${ui.digits} ${next?'우선예약':'예약'}`);ui.digits='';showLcd();
  }
  $('hs-reserve').onclick=()=>reserve(false);$('hs-first').onclick=()=>reserve(true);
  $('hs-play').onclick=()=>{haptic(8);send({action:state?.playing?'pause':'play'});};
@@ -88,7 +89,7 @@ export function classicRemote({send,toast,haptic,swipeable}){
   const b=el('button',undefined,'result book-row'),t=el('span',song.title,'t');t.append(el('span',song.artist,'a'));
   b.dataset.find=`${song.number} ${song.title} ${song.artist}`.toLowerCase();b.dataset.initial=initial(song.title);
   b.append(el('b',String(song.number),'n'),t,el('span',clock(song.duration),'d'));
-  b.onclick=()=>{if(b.dataset.dragged){delete b.dataset.dragged;return;}if(b.parentElement?.classList.contains('open'))return;haptic([10,40,10]);send({action:'reserve',number:song.number});toast(`${song.number} 예약 · ${song.title}`);};
+  b.onclick=()=>{if(b.dataset.dragged){delete b.dataset.dragged;return;}if(b.parentElement?.classList.contains('open'))return;if(!send({action:'reserve',number:song.number}))return;haptic([10,40,10]);toast(`${song.number} 예약 · ${song.title}`);};
   return swipeable(b,song);
  }
  function section(title,en,rows){const box=el('div',undefined,'book-sect'),h=el('h3',`${title} `);h.append(el('small',en));box.append(h,...rows);return box;}

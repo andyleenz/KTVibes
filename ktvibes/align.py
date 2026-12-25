@@ -7,11 +7,10 @@ align confidently keep the vocal-energy estimate from lyrics.time_units.
 import re
 import threading
 import unicodedata
-from .lyrics import CJK, HANGUL, echo, japanese, line_end, romaji, romanize, split_units
+from .lyrics import HAN, HANGUL, echo, japanese, line_end, romaji, romanize, split_units
 
 _bundle = _model = None
 _lock = threading.Lock()
-HAN = re.compile(r"[㐀-鿿豈-﫿]")
 MIN_SCORE = 0.2  # Mean token probability below this means the aligner is guessing.
 LEAD = 0.1  # The aligner marks words ~0.1s after they begin; karaoke should never lag.
 
@@ -116,7 +115,8 @@ def align(lines: list[dict], samples, rate: int, pad: float = 0.4, progress=None
                 for unit, letter in zip(units[index], letters[index]):
                     if letter:
                         word = next(timed)
-                        a, b = start + word[0].start * seconds - LEAD, start + word[-1].end * seconds - LEAD
+                        a = max(0.0, start + word[0].start * seconds - LEAD)
+                        b = max(a, start + word[-1].end * seconds - LEAD)
                         result.append([unit, round(a, 2), round(b, 2)])
                         last = b
                     else:

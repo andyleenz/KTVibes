@@ -46,12 +46,15 @@ def parse_lrc(raw: str) -> list[dict]:
         marks = [(pieces[i + 2], max(0, int(pieces[i]) * 60 + float(pieces[i + 1]) + shift)) for i in range(1, len(pieces) - 2, 3)]
         # A trailing empty "<mm:ss>" marks when the last word ends.
         words = [[w, start, marks[k + 1][1] if k + 1 < len(marks) else None] for k, (w, start) in enumerate(marks) if w]
+        lead_text = pieces[0] if words and pieces[0].strip() else ""
         for minute, second in stamps:
-            entry = {"t": max(0, int(minute) * 60 + float(second) + shift), "text": text}
+            t = max(0, int(minute) * 60 + float(second) + shift)
+            entry = {"t": t, "text": text}
             if voice:
                 entry["voice"] = voice[1]
             if words and len(stamps) == 1:
-                entry["units"], entry["exact"] = [list(w) for w in words], True
+                leading = [[lead_text, t, max(t, words[0][1])]] if lead_text else []
+                entry["units"], entry["exact"] = leading + [list(w) for w in words], True
             lines.append(entry)
     lines.sort(key=lambda line: line["t"])
     for line, following in zip(lines, lines[1:] + [None]):
@@ -59,7 +62,8 @@ def parse_lrc(raw: str) -> list[dict]:
         if units:
             for unit, after in zip(units, units[1:] + [None]):
                 if unit[2] is None:
-                    unit[2] = after[1] if after else min(following["t"] if following else unit[1] + 1, unit[1] + 1.5)
+                    default_end = min(following["t"] if following else unit[1] + 1, unit[1] + 1.5)
+                    unit[2] = after[1] if after else max(unit[1] + 0.1, default_end)
     return lines
 
 def add_pinyin(lines: list[dict]) -> list[dict]:
@@ -67,7 +71,7 @@ def add_pinyin(lines: list[dict]) -> list[dict]:
     from pypinyin import Style, lazy_pinyin
     for line in lines:
         units = line.get("units")
-        if not units or line.get("lang") == "ja" or not re.search(r"[\u3400-\u9fff\uf900-\ufaff]", line["text"]):
+        if not units or line.get("lang") == "ja" or not HAN.search(line["text"]):
             continue
         text = "".join(u[0] for u in units)
         readings = iter(lazy_pinyin(text, style=Style.TONE, errors=lambda s: [""] * len(s)))
@@ -75,7 +79,8 @@ def add_pinyin(lines: list[dict]) -> list[dict]:
             put(unit, 3, " ".join(filter(None, (next(readings) for _ in unit[0]))))
     return lines
 
-KANA_CHARS = re.compile(r"[\u3040-\u30ff]")
+KANA = re.compile(r"[\u3040-\u30ff]")
+HAN = re.compile(r"[\u3400-\u9fff\uf900-\ufaff]")
 SMALL_KANA = set("ゃゅょぁぃぅぇぉゎャュョァィゥェォヮ")
 @functools.cache
 def kakasi():
@@ -93,7 +98,7 @@ def positions(units: list[str]) -> tuple[str, list[int]]:
 
 def japanese(lines: list[dict]) -> bool:
     """Kana anywhere marks a Japanese song, so its kanji-only lines are read as Japanese too."""
-    return any(KANA_CHARS.search(line["text"]) for line in lines)
+    return any(KANA.search(line["text"]) for line in lines)
 
 def romaji(units: list[str]) -> list[str]:
     """Hepburn reading per unit. A kanji word's reading goes on its first character; kana are read
@@ -102,10 +107,10 @@ def romaji(units: list[str]) -> list[str]:
     out, position = [""] * len(units), 0
     for segment in convert(text):
         word, reading = segment["orig"], segment["hepburn"]
-        if KANA_CHARS.search(word) and not HAN.search(word):
+        if KANA.search(word) and not HAN.search(word):
             chars = list(word)
             for k, char in enumerate(chars):
-                if char in SMALL_KANA or char == "ー" or not KANA_CHARS.match(char):
+                if char in SMALL_KANA or char == "ー" or not KANA.match(char):
                     continue
                 pair = char + (chars[k + 1] if k + 1 < len(chars) and chars[k + 1] in SMALL_KANA else "")
                 sound = "" if char in "っッ" else convert(pair)[0]["hepburn"]
@@ -181,7 +186,7 @@ def add_jyutping(lines: list[dict]) -> list[dict]:
     import ToJyutping
     for line in lines:
         units = line.get("units")
-        if not units or line.get("lang") == "ja" or not re.search(r"[\u3400-\u9fff\uf900-\ufaff]", line["text"]):
+        if not units or line.get("lang") == "ja" or not HAN.search(line["text"]):
             continue
         readings = iter(ToJyutping.get_jyutping_list("".join(u[0] for u in units)))
         for unit in units:
@@ -221,8 +226,9 @@ def add_korean_romanization(lines: list[dict]) -> list[dict]:
         # Lines with no Hangul still to read are skipped, so a song without Korean never loads G2P.
         if not units or not any(map(needs_reading, units)):
             continue
-        written = HANGUL.findall(line["text"])
-        spoken = HANGUL.findall(g2p()(line["text"]))
+        text = "".join(u[0] for u in units)
+        written = HANGUL.findall(text)
+        spoken = HANGUL.findall(g2p()(text))
         # If sound changes altered the syllable count, fall back to the written form.
         readings = iter(romanize("".join(spoken if len(spoken) == len(written) else written)))
         for unit in units:
@@ -446,7 +452,9 @@ def line_starts(lines: list[dict], lead: float = 0.3) -> list[dict]:
         start = min(max(first - lead if units else first, 0 if backing else previous_end), first)
         line["start"] = previous_start = round(max(start, previous_start), 2)
         line.pop("over", None)
-        if backing and lead_index is not None:
+        if not line.get("text"):
+            lead_index, previous_end = None, line["t"]
+        elif backing and lead_index is not None:
             line["over"] = lead_index
         elif not backing:
             lead_index, previous_end = index, units[-1][2] if units else line["t"]
@@ -494,9 +502,6 @@ def variants(name: str) -> list[str]:
     parts += re.findall(rf"[{CJK}][{CJK}\s]*", name) + re.findall(rf"[^\s{CJK}()（）][^{CJK}()（）]*", name)
     return list(dict.fromkeys(p.strip() for p in parts if p.strip()))
 
-NATIVE = re.compile(rf"[{CJK}]")
-KANA = re.compile(r"[぀-ヿ]")
-HAN = re.compile(r"[一-鿿]")
 LANGUAGES = {"ko": "Korean", "ja": "Japanese", "zh": "Chinese", "latin": "Latin script"}
 
 def script(text: str) -> str:
@@ -519,9 +524,9 @@ def native(candidate: dict, want: str | None = None) -> bool:
     return found == want if want else found != "latin"
 
 def rank(candidate: dict, titles: list[str], duration: float, want: str | None = None) -> tuple:
-    track = candidate.get("trackName", "").casefold()
+    track = (candidate.get("trackName") or "").casefold()
     return (not any(t.casefold() in track for t in titles), "instrumental" in track, want is not None and not native(candidate, want),
-            abs(float(candidate["duration"]) - duration))
+            abs(float(candidate.get("duration") or 0) - duration))
 
 FILLER = {"the", "and", "feat", "ft", "dj", "mc"}
 
@@ -591,18 +596,23 @@ async def lookup(artist: str, title: str, duration: float, hints: tuple[str, ...
     other = lambda c: c.get("id") in by_title and stranger(c, artist, hints)
     good = lambda c: fits(c, duration) and not other(c) and (native(c, want) if want else (native(c) or not any(map(native, found))))
     async with lrclib() as client:
+        failure, limited = None, False
         for attempt in range(3):  # as below: one slow answer shouldn't cost the song its lyrics
             try:
                 response = await client.get("/api/get", params={"artist_name": artist, "track_name": title, "duration": round(duration)})
+                if response.status_code == 429:
+                    response.raise_for_status()
+                break
+            except httpx.HTTPStatusError as error:
+                failure, limited = error, True
                 break
             except httpx.TransportError:
                 if attempt == 2:
                     raise
                 await asyncio.sleep(1 + attempt)
-        if response.status_code == 200:
+        if not limited and response.status_code == 200:
             found.append(response.json())
         searches = [{"artist_name": a, "track_name": t} for a in artists for t in titles] + [{"q": f"{a} {t}"} for a in artists for t in titles] + [{"track_name": t} for t in titles]
-        failure, limited = None, False
         for params in searches:
             # A song can have several LRCLIB records: romanized, or another language's version.
             # Keep looking until one in the song's own script turns up, or LRCLIB asks us to slow down.

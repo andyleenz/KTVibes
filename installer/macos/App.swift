@@ -96,7 +96,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         outputHandle = pipe.fileHandleForReading
         outputHandle?.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
-            guard !data.isEmpty else { return }
+            guard !data.isEmpty else {
+                handle.readabilityHandler = nil
+                return
+            }
             let text = String(decoding: data, as: UTF8.self)
             DispatchQueue.main.async { self?.appendOutput(text) }
         }

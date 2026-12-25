@@ -5,13 +5,13 @@ loanword spelling rules (someone -> 섬원, crazy -> 크레이지). Words the
 dictionary lacks get no guide. Chinese goes pinyin -> Hangul with the standard
 Korean table for Chinese sounds (晴天 -> 칭톈, 周杰伦 -> 저우제룬).
 """
+import functools
 import re
-from .lyrics import put
+from .lyrics import HAN, put
 
 CHO = "ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ"
 JUNG = "ㅏㅐㅑㅒㅓㅔㅕㅖㅗㅘㅙㅚㅛㅜㅝㅞㅟㅠㅡㅢㅣ"
 JONG = ["", "ㄱ", "ㄲ", "ㄳ", "ㄴ", "ㄵ", "ㄶ", "ㄷ", "ㄹ", "ㄺ", "ㄻ", "ㄼ", "ㄽ", "ㄾ", "ㄿ", "ㅀ", "ㅁ", "ㅂ", "ㅄ", "ㅅ", "ㅆ", "ㅇ", "ㅈ", "ㅊ", "ㅋ", "ㅌ", "ㅍ", "ㅎ"]
-HAN = re.compile(r"[㐀-鿿豈-﫿]")
 
 def compose(cho: str, jung: str, jong: str = "") -> str:
     return chr(0xAC00 + (CHO.index(cho) * 21 + JUNG.index(jung)) * 28 + JONG.index(jong))
@@ -31,7 +31,11 @@ Y_GLIDE = {"ㅏ": "ㅑ", "ㅐ": "ㅒ", "ㅓ": "ㅕ", "ㅔ": "ㅖ", "ㅗ": "ㅛ",
 CODA = {"M": "ㅁ", "N": "ㄴ", "NG": "ㅇ", "L": "ㄹ"}
 STOP_CODA = {"K": "ㄱ", "P": "ㅂ", "T": "ㅅ"}  # only after a short vowel: lips -> 립스
 SHORT = {"IH", "EH", "AE", "AH", "UH"}
-_cmu = None
+
+@functools.cache
+def _cmu_dict():
+    import cmudict
+    return cmudict.dict()
 
 def _alone(consonant: str) -> str:
     """A consonant with no vowel of its own gets ㅡ (ㅣ after ch/j/sh sounds)."""
@@ -91,12 +95,8 @@ def arpabet_hangul(phones: list[str]) -> str:
     return "".join(compose(*s) for s in syllables)
 
 def english_hangul(word: str) -> str:
-    global _cmu
-    if _cmu is None:
-        import cmudict
-        _cmu = cmudict.dict()
     key = re.sub(r"[^a-z']", "", word.lower().replace("’", "'")).strip("'")
-    phones = _cmu.get(key)
+    phones = _cmu_dict().get(key)
     return arpabet_hangul(phones[0]) if phones else ""
 
 # Chinese: pinyin -> Hangul (Korean standard table for Chinese).

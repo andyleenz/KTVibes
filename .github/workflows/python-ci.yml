@@ -35,4 +35,6 @@ jobs:
         run: uv sync --locked
 
       - name: Run tests
-        run: uv run --locked pytest
+        run: |
+          uv run --locked pytest
+          node --test tests/*.test.mjs

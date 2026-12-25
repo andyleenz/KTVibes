@@ -478,6 +478,26 @@ class APITests(unittest.TestCase):
         self.assertEqual(self.choose('bbbbbbbbbbb').json()['applied'], 'stage')
         self.assertEqual(self.main.state.current['lyrics_rev'], 1)
 
+    def test_choosing_stage_lyrics_updates_incompatible_guide(self):
+        self.main.state.current = self.song('aaaaaaaaaaa', 'ready')
+        self.main.state.guide = 'kana'
+        def timed(folder, raw, path, lines, progress):
+            return [{'t': 10, 'text': '좋은', 'units': [['좋', 10, 11, 'jo', ''], ['은', 11, 12, 'eun', '']]}]
+        self.assertEqual(self.choose('aaaaaaaaaaa', timed).json()['applied'], 'stage')
+        self.assertEqual(self.main.state.guide, 'latin')
+
+    def test_corrupt_meta_returns_409_and_malformed_ws_json_returns_error(self):
+        folder = Path(self.temp.name) / 'aaaaaaaaaaa'
+        folder.mkdir()
+        (folder / 'meta.json').write_text('{bad json', encoding='utf-8')
+        self.assertEqual(self.client.get('/api/songs/aaaaaaaaaaa/lyrics').status_code, 409)
+        with self.client.websocket_connect('/ws?role=remote') as ws:
+            ws.receive_json()
+            ws.send_text('not valid json')
+            self.assertEqual(ws.receive_json()['type'], 'error')
+            ws.send_json({'action': 'pause'})
+            self.assertFalse(ws.receive_json()['playing'])
+
     def test_lyrics_that_cannot_be_applied_leave_the_old_ones(self):
         item = self.song('aaaaaaaaaaa', 'ready')
         self.main.state.upcoming = [item]
