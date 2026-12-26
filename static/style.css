@@ -257,4 +257,4 @@ body:has(#enable:not([hidden])) #tv-bottom{visibility:hidden}@media (max-height:
 .tv.has-video[data-duet=auto] #lyrics .lyric[data-voice=v2]{--unsung:#c47a9e}
 .tv.has-video[data-duet=auto] #lyrics .lyric[data-voice=v3]{--unsung:#c49d5e}
 .tv.has-video[data-duet=auto] #lyrics .lyric[data-voice=both]{--unsung:#6eb590}
-.tv[data-duet=auto] #lyrics .lyric.active[data-voice],.tv[data-duet=auto][data-lyrics=two] #lyrics .lyric.past[data-voice]{color:var(--wipe)}
+.tv[data-duet=auto] #lyrics .lyric:is(.active,.past)[data-voice]{color:var(--wipe)}
