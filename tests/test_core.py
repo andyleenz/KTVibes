@@ -1275,11 +1275,12 @@ class DuetDetectionTests(unittest.TestCase):
         lines = [
             {**self._unit("Hello", 0.0, 2.0), "voice": "v1"},
             {**self._unit("World", 2.0, 4.0), "voice": "v2"},
-            {**self._unit("Together", 4.0, 6.0), "voice": "v3"},
+            {**self._unit("Third", 4.0, 6.0), "voice": "v3"},
+            {**self._unit("Together", 6.0, 8.0), "voice": "both"},
         ]
         with patch.object(duet, "_load", side_effect=AssertionError("should not load model")):
             duet.detect(lines, __import__("numpy").zeros(16000, dtype="float32"), 16000)
-        self.assertEqual([line["voice"] for line in lines], ["v1", "v2", "both"])
+        self.assertEqual([line["voice"] for line in lines], ["v1", "v2", "v3", "both"])
 
         solo = [{**self._unit(f"L{i}", i * 2.0, i * 2.0 + 1.5), "voice": "v1"} for i in range(4)]
         with patch.object(duet, "_load", side_effect=AssertionError("should not load model")):
@@ -1391,12 +1392,41 @@ class DuetDetectionTests(unittest.TestCase):
         # K=3 A Million Dreams: child + female + male -> child & male Blue (v1), female Pink (v2).
         self.assertEqual(duet._classify_cluster_gender([[0.45, 0.25, 0.30], [0.30, 0.40, 0.30], [0.60, 0.35, 0.05]]), "child")
         self.assertEqual(duet._map_clusters_to_voices(["child", "female", "male"]), {0: "v1", 1: "v2", 2: "v1"})
-        # High-tenor male (e.g. Chester in In The End: p75_male >= 0.35) -> still classified as male -> Blue + Green.
+        # High-tenor male (e.g. Chester in In The End: p75_male >= 0.35) -> still classified as male -> Blue + Amber.
         chester = [[0.75, 0.25, 0.0], [0.75, 0.25, 0.0], [0.55, 0.45, 0.0], [0.60, 0.40, 0.0]]
         self.assertEqual(duet._classify_cluster_gender(chester), "male")
-        self.assertEqual(duet._map_clusters_to_voices(["male", "male"]), {0: "v1", 1: "both"})
-        # Same-gender female -> Pink + Green.
-        self.assertEqual(duet._map_clusters_to_voices(["female", "female"]), {0: "v2", 1: "both"})
+        self.assertEqual(duet._map_clusters_to_voices(["male", "male"]), {0: "v1", 1: "v3"})
+        # Same-gender female -> Pink + Amber.
+        self.assertEqual(duet._map_clusters_to_voices(["female", "female"]), {0: "v2", 1: "v3"})
+
+    def test_ac_periodicity_separates_pure_solo_from_harmony_both(self):
+        import numpy as np
+        from ktvibes import duet
+        e0 = np.zeros(16, dtype=np.float32); e0[0] = 1.0
+        e1 = np.zeros(16, dtype=np.float32); e1[1] = 1.0
+        def mix(a, b):
+            v = a * e0 + b * e1
+            return v / np.linalg.norm(v)
+        lines = [self._unit(f"L{i}", i * 2.5, i * 2.5 + 2.0) for i in range(8)]
+        features = [
+            # Pure solo v1 baseline (ac_pk ~0.92)
+            {"index": 0, "t0": 0.0, "t1": 2.0, "dur": 2.0, "f0": 220.0, "rms_db": -20.0, "side_mid": 0.01, "ac_pk": 0.92, "over": False, "embed": mix(1.0, 0.0)},
+            {"index": 1, "t0": 2.5, "t1": 4.5, "dur": 2.0, "f0": 220.0, "rms_db": -20.0, "side_mid": 0.01, "ac_pk": 0.93, "over": False, "embed": mix(0.99, 0.05)},
+            # Borderline midpoint timbre, BUT very clean monophonic solo pitch (ac_pk=0.94) -> stays v1 (no false Green!).
+            {"index": 2, "t0": 5.0, "t1": 7.0, "dur": 2.0, "f0": 260.0, "rms_db": -20.0, "side_mid": 0.01, "ac_pk": 0.94, "over": False, "embed": mix(0.73, 0.69)},
+            # Harmony overlap: clearly v1-led, moderate s_other (0.28), sharp ac_pk drop (0.92 -> 0.66) -> "both" Green!
+            {"index": 3, "t0": 7.5, "t1": 9.5, "dur": 2.0, "f0": 240.0, "rms_db": -20.0, "side_mid": 0.01, "ac_pk": 0.66, "over": False, "embed": mix(0.96, 0.28)},
+            # Second singer (v3 Amber) solo lines
+            {"index": 4, "t0": 10.0, "t1": 12.0, "dur": 2.0, "f0": 320.0, "rms_db": -20.0, "side_mid": 0.01, "ac_pk": 0.88, "over": False, "embed": mix(0.0, 1.0)},
+            {"index": 5, "t0": 12.5, "t1": 14.5, "dur": 2.0, "f0": 320.0, "rms_db": -20.0, "side_mid": 0.01, "ac_pk": 0.89, "over": False, "embed": mix(0.04, 0.99)},
+            {"index": 6, "t0": 15.0, "t1": 17.0, "dur": 2.0, "f0": 320.0, "rms_db": -20.0, "side_mid": 0.01, "ac_pk": 0.87, "over": False, "embed": mix(0.03, 0.99)},
+            {"index": 7, "t0": 17.5, "t1": 19.5, "dur": 2.0, "f0": 320.0, "rms_db": -20.0, "side_mid": 0.01, "ac_pk": 0.88, "over": False, "embed": mix(0.02, 0.99)},
+        ]
+        E_fit = np.stack([f["embed"] for f in features], axis=0)
+        labels = np.array([0, 0, 0, 0, 1, 1, 1, 1])
+        centers = np.stack([e0, e1], axis=0)
+        duet._apply_cluster_map(lines, features, features, labels, centers, {0: "v1", 1: "v3"})
+        self.assertEqual([ln.get("voice") for ln in lines], ["v1", "v1", "v1", "both", "v3", "v3", "v3", "v3"])
 
     def test_gender_disabled_or_downloading_does_not_block(self):
         import numpy as np
@@ -1411,13 +1441,13 @@ class DuetDetectionTests(unittest.TestCase):
         ]
         wav = np.zeros(16000 * 22, dtype=np.float32)
 
-        # KTVIBES_DUET_GENDER=off -> neutral Blue + Green without downloading or loading the gender model.
+        # KTVIBES_DUET_GENDER=off -> neutral Blue + Amber without downloading or loading the gender model.
         with patch.dict("os.environ", {"KTVIBES_DUET_GENDER": "off"}), \
              patch.object(duet, "start_gender_download", side_effect=AssertionError("should not download")), \
              patch.object(duet, "_load_gender", side_effect=AssertionError("should not load")):
             _, pending = duet._assign_voices_with_gender(lines, features, wav, allow_pending=True)
         self.assertFalse(pending)
-        self.assertEqual([ln.get("voice") for ln in lines], ["v1"] * 4 + ["both"] * 4)
+        self.assertEqual([ln.get("voice") for ln in lines], ["v1"] * 4 + ["v3"] * 4)
 
         # Weights missing while allow_pending=True -> kick off background download & leave untagged so song plays now.
         for ln in lines:

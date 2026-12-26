@@ -248,11 +248,13 @@ body:has(#enable:not([hidden])) #tv-bottom{visibility:hidden}@media (max-height:
 /* When the bar tucks away after 3s still, the remote and fullscreen buttons go with it (this outranks the 0.75 above). */
 .tv:not([data-theme=classic]).still .open-remote{opacity:0;pointer-events:none}
 .tv:not([data-theme=classic]) .peek small{margin-left:.8em;font-size:.85em;font-weight:500;color:#ffffff99}
-/* Duet colours: first singer blue, second singer pink, together green. */
+/* Duet colours: first singer blue, second singer pink, same-gender alternate amber, together green. */
 .tv[data-duet=auto] #lyrics .lyric[data-voice=v1]{--wipe:#4dc9ff;color:#95c7e0}
 .tv[data-duet=auto] #lyrics .lyric[data-voice=v2]{--wipe:#ff75b5;color:#e09ec0}
+.tv[data-duet=auto] #lyrics .lyric[data-voice=v3]{--wipe:#ffbe4d;color:#e0c28e}
 .tv[data-duet=auto] #lyrics .lyric[data-voice=both]{--wipe:#5ef29b;color:#98ddb4}
 .tv.has-video[data-duet=auto] #lyrics .lyric[data-voice=v1]{color:#bfeaffcc}
 .tv.has-video[data-duet=auto] #lyrics .lyric[data-voice=v2]{color:#ffcce5cc}
+.tv.has-video[data-duet=auto] #lyrics .lyric[data-voice=v3]{color:#ffe6b8cc}
 .tv.has-video[data-duet=auto] #lyrics .lyric[data-voice=both]{color:#c4f9dacc}
 .tv[data-duet=auto] #lyrics .lyric.active[data-voice]{color:var(--wipe)}

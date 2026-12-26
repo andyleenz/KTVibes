@@ -1,7 +1,7 @@
 // Live lyrics on the remote: the playing song's words, filled word by word in step with the TV.
 // remote.js calls lyricsState() on every state update; the view fetches lines itself (broadcasts leave them out).
 import {$,el,api,clock,thumbnail,livePosition,REDUCED} from './shared.js';
-import {cycleVoice,swapVoices,togglePinkGreen} from './voice-edit.js';
+import {cycleVoice,swapVoices,togglePinkAmber} from './voice-edit.js';
 
 let state=null,send=null,lines=[],loaded='',frame=0,manual=0,lineEls=[],unitEls=[],shown=null,swiped=false,y=0,song='',second=-1,editing=null;
 const view=$('lyrics-view'),list=$('lv-lines'),scroller=$('lv-scroll'),positionEl=$('lv-position'),fillEl=$('lv-fill');
@@ -163,7 +163,7 @@ $('lv-swap').onclick=()=>{
 };
 $('lv-palette').onclick=()=>{
  if(!editing||editing.busy)return;
- const next=togglePinkGreen(lines.map(l=>l.voice??null));
+ const next=togglePinkAmber(lines.map(l=>l.voice??null));
  next.forEach((v,i)=>{if(lines[i]?.text)setVoice(i,v);});
  editing.voicesEdited=true;
  navigator.vibrate?.(6);

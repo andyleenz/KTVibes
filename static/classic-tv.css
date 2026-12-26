@@ -54,7 +54,7 @@
 /* Between songs the break background wins over a music video's black, as in Default. */
 .tv.between[data-theme=classic],.tv.between.has-video[data-theme=classic]{background:radial-gradient(ellipse at 50% 40%,#2a1f6a,#0a0a1a 70%)}
 .tv[data-theme=classic].has-video .stage{height:calc(100vh - calc(11*var(--u)))}  /* lyrics sit just above the machine strip */
-.tv[data-theme=classic][data-lyrics=two] #lyrics .lyric.past{color:#39cfff}  /* a fully sung line stays the sung colour */
+.tv[data-theme=classic][data-lyrics=two] #lyrics .lyric.past{color:var(--wipe,#39cfff)}  /* a fully sung line stays the sung colour */
 .tv[data-theme=classic] :is(.cb-number,.cb-dial,.cb-right){font-family:DSEG7,'Share Tech Mono',monospace}
 /* Between songs: the 예약곡 board over a turning starburst. */
 .tv[data-theme=classic] .burst{position:fixed;inset:-60vmax;z-index:-2;display:none;background:radial-gradient(closest-side,#6fb6ff44,transparent 35%),repeating-conic-gradient(#1d2aa8 0 6deg,#14197a 6deg 12deg);animation:burst-spin 80s linear infinite;pointer-events:none}

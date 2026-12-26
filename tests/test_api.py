@@ -706,14 +706,14 @@ class VoiceEditApiTests(unittest.TestCase):
 
         saved_resp = self.client.post(
             '/api/songs/aaaaaaaaaaa/voices',
-            json={'voices': ['both', None, 'v1'], 'voices_edited': True},
+            json={'voices': ['both', 'v3', 'v1'], 'voices_edited': True},
         )
         self.assertEqual(saved_resp.status_code, 200)
         self.assertEqual(saved_resp.json(), {'saved': 3, 'applied': 'stage', 'voices_edited': True})
 
         saved = json.loads((folder / 'timed.json').read_text(encoding='utf-8'))
         self.assertTrue(saved['voices_edited'])
-        self.assertEqual([ln.get('voice') for ln in saved['lines']], ['both', None, None])  # blank line stays untagged
-        self.assertEqual([ln.get('voice') for ln in item['lyrics']], ['both', None, None])
+        self.assertEqual([ln.get('voice') for ln in saved['lines']], ['both', 'v3', None])  # blank line stays untagged
+        self.assertEqual([ln.get('voice') for ln in item['lyrics']], ['both', 'v3', None])
         self.assertEqual(item['lyrics_rev'], 2)
         self.assertEqual(self.main.state.duet_mode, 'auto')

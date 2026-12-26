@@ -246,7 +246,7 @@ async def choose_lyrics(video_id: str, choice: LyricChoice):
             await state.broadcast()
 
 class VoiceEdits(BaseModel):
-    voices: list[Literal["v1", "v2", "both"] | None]
+    voices: list[Literal["v1", "v2", "v3", "both"] | None]
     voices_edited: bool = True
 
 @app.get("/api/songs/{video_id}/voices")

@@ -436,11 +436,13 @@ body:not([data-theme=classic]) #cheers .react{background:#232a1e}
 .lv-lines p.now .w.cur{background:linear-gradient(90deg,var(--wipe,var(--lime)) var(--f,0%),#ffffff59 var(--f,0%));-webkit-background-clip:text;background-clip:text;color:transparent}
 #lyrics-view[data-duet=auto] .lv-lines p[data-voice=v1]{--wipe:#4dc9ff}
 #lyrics-view[data-duet=auto] .lv-lines p[data-voice=v2]{--wipe:#ff75b5}
+#lyrics-view[data-duet=auto] .lv-lines p[data-voice=v3]{--wipe:#ffbe4d}
 #lyrics-view[data-duet=auto] .lv-lines p[data-voice=both]{--wipe:#5ef29b}
 #lyrics-view.editing #lv-more,#lyrics-view.editing .lv-foot{display:none}
 #lyrics-view.editing .lv-lines p{padding-left:14px;border-left:4px solid #ffffff24;border-radius:3px;color:#ffffffbf;user-select:none}
 #lyrics-view.editing .lv-lines p[data-voice=v1]{color:#4dc9ff;border-left-color:#4dc9ff}
 #lyrics-view.editing .lv-lines p[data-voice=v2]{color:#ff75b5;border-left-color:#ff75b5}
+#lyrics-view.editing .lv-lines p[data-voice=v3]{color:#ffbe4d;border-left-color:#ffbe4d}
 #lyrics-view.editing .lv-lines p[data-voice=both]{color:#5ef29b;border-left-color:#5ef29b}
 #lyrics-view.editing .lv-lines p.empty{opacity:.3;border-left-color:transparent;pointer-events:none}
 #lyrics-view.editing .lv-lines p .w,#lyrics-view.editing .lv-lines p .w.sung,#lyrics-view.editing .lv-lines p .w.cur{color:inherit;background:none}
@@ -450,6 +452,7 @@ body:not([data-theme=classic]) #cheers .react{background:#232a1e}
 .lv-edit-hint i{font-style:normal;font-weight:700;padding:3px 9px;border-radius:999px;background:#ffffff12;color:#ffffffcc}
 .lv-edit-hint i.v1{color:#4dc9ff;background:#4dc9ff1f}
 .lv-edit-hint i.v2{color:#ff75b5;background:#ff75b51f}
+.lv-edit-hint i.v3{color:#ffbe4d;background:#ffbe4d1f}
 .lv-edit-hint i.both{color:#5ef29b;background:#5ef29b1f}
 .lv-edit-tools{display:flex;flex-wrap:wrap;gap:8px}
 .lv-edit-tools button{flex:1 0 auto;height:40px;padding:0 12px;border-radius:20px;background:#2a302c;color:var(--ink);font:600 13px/1 inherit;white-space:nowrap;transition:transform .2s,background .2s}

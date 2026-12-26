@@ -26,6 +26,7 @@ SR = 16000
 WIN_FRAMES = 200  # 2.0 s at 10 ms hop
 STEP_FRAMES = 50  # 0.5 s stride
 GENDER_CLIP_SAMPLES = 5 * SR  # fixed 5.0 s padded batch length
+GENDER_BATCH_SIZE = 16  # single fixed GPU batch shape eliminates per-song ROCm recompilation
 
 # Duet detection gates calibrated against ECAPA-TDNN512-LM cosine distances.
 MIN_CDIST = 0.56       # minimum cosine distance between v1 and v2 centroids
@@ -41,7 +42,7 @@ K3_MIN_SIL = 0.21
 K3_MIN_SHARE = 0.15
 K3_MIN_COUNT = 4
 
-_BOTH_TAGS = {"both", "all", "duet", "choir", "v3", "v1000"}
+_BOTH_TAGS = {"both", "all", "duet", "choir", "v1000"}
 _model = None
 _lock = threading.Lock()
 _gender_model = None
@@ -271,27 +272,32 @@ def _load_gender():
 
 
 def _score_gender_clips(clips: list[np.ndarray]) -> list[list[float]]:
-    """Score clips in one fixed-length (N, 80000) batch. Returns [[female, male, child], ...]."""
+    """Score clips in fixed-shape (16, 80000) batches. Returns [[female, male, child], ...]."""
     import torch
     if not clips:
         return []
     model, dev = _load_gender()
-    buf = np.zeros((len(clips), GENDER_CLIP_SAMPLES), dtype=np.float32)
-    lens = []
-    for i, c in enumerate(clips):
-        seg = np.asarray(c, dtype=np.float32)[:GENDER_CLIP_SAMPLES]
-        normed = (seg - float(seg.mean())) / math.sqrt(float(seg.var()) + 1e-7)
-        buf[i, : len(normed)] = normed
-        lens.append(len(normed))
-    x = torch.from_numpy(buf).to(dev)
-    lengths = torch.tensor(lens, dtype=torch.long, device=dev)
-    with torch.no_grad():
-        if dev.startswith("cuda"):
-            with torch.amp.autocast("cuda", dtype=torch.float16):
+    results: list[list[float]] = []
+    for start in range(0, len(clips), GENDER_BATCH_SIZE):
+        chunk = clips[start : start + GENDER_BATCH_SIZE]
+        n = len(chunk)
+        buf = np.zeros((GENDER_BATCH_SIZE, GENDER_CLIP_SAMPLES), dtype=np.float32)
+        lens = [SR] * GENDER_BATCH_SIZE
+        for i, c in enumerate(chunk):
+            seg = np.asarray(c, dtype=np.float32)[:GENDER_CLIP_SAMPLES]
+            normed = (seg - float(seg.mean())) / math.sqrt(float(seg.var()) + 1e-7)
+            buf[i, : len(normed)] = normed
+            lens[i] = len(normed)
+        x = torch.from_numpy(buf).to(dev)
+        lengths = torch.tensor(lens, dtype=torch.long, device=dev)
+        with torch.no_grad():
+            if dev.startswith("cuda"):
+                with torch.amp.autocast("cuda", dtype=torch.float16):
+                    probs = model(x, lengths)
+            else:
                 probs = model(x, lengths)
-        else:
-            probs = model(x, lengths)
-    return probs.float().cpu().numpy().tolist()
+        results.extend(probs[:n].float().cpu().numpy().tolist())
+    return results
 
 
 def _build_ecapa():
@@ -428,14 +434,14 @@ def _load():
 
 
 def warm():
-    """Preload the duet model on CPU (and warm or start background download for age/gender)."""
+    """Preload the duet model on CPU (and warm the fixed (16, 80000) gender batch or start background download)."""
     if not enabled():
         return
     _load()
     if gender_enabled():
         if gender_weights_ready():
             try:
-                _score_gender_clips([np.zeros(SR, dtype=np.float32), np.zeros(2 * SR, dtype=np.float32)])
+                _score_gender_clips([np.zeros(SR, dtype=np.float32)])
             except Exception:
                 log.exception("Could not warm duet age/gender model")
         else:
@@ -466,6 +472,8 @@ def _normalize_lrc_voices(lines: list[dict]) -> bool:
         mapping[singers[0]] = "v1"
     if len(singers) >= 2:
         mapping[singers[1]] = "v2"
+    if len(singers) >= 3:
+        mapping[singers[2]] = "v3"
     for tag in distinct:
         if tag not in mapping:
             mapping[tag] = "both"
@@ -490,15 +498,15 @@ def _trim_silence(wav: np.ndarray, frame_len: int = 480) -> np.ndarray:
     return frames[keep].reshape(-1)
 
 
-def _estimate_f0_and_rms(wav: np.ndarray, sr: int = SR) -> tuple[float, float]:
+def _estimate_f0_rms_ac(wav: np.ndarray, sr: int = SR) -> tuple[float, float, float]:
     win = 1024
     hop = 320
     if len(wav) < win:
-        return 0.0, -60.0
+        return 0.0, -60.0, 0.0
     n_frames = 1 + (len(wav) - win) // hop
     min_lag = int(sr / 650)
     max_lag = int(sr / 75)
-    f0s, rms_list = [], []
+    f0s, rms_list, ac_peaks = [], [], []
     hann = np.hanning(win).astype(np.float32)
     for i in range(n_frames):
         frame = wav[i * hop : i * hop + win]
@@ -513,10 +521,19 @@ def _estimate_f0_and_rms(wav: np.ndarray, sr: int = SR) -> tuple[float, float]:
         ac /= ac[0]
         seg = ac[min_lag : max_lag + 1]
         idx = int(np.argmax(seg))
-        if seg[idx] >= 0.45:
+        peak = float(seg[idx])
+        if peak >= 0.45:
             f0s.append(sr / (min_lag + idx))
+        if rms >= 0.015:
+            ac_peaks.append(peak)
     rms_db = 20.0 * math.log10(max(float(np.mean(rms_list)) if rms_list else 0.0, 1e-6))
-    return (float(np.median(f0s)) if f0s else 0.0), rms_db
+    ac_med = float(np.median(ac_peaks)) if ac_peaks else 0.0
+    return (float(np.median(f0s)) if f0s else 0.0), rms_db, ac_med
+
+
+def _estimate_f0_and_rms(wav: np.ndarray, sr: int = SR) -> tuple[float, float]:
+    f0, rms_db, _ = _estimate_f0_rms_ac(wav, sr)
+    return f0, rms_db
 
 
 def _spherical_kmeans(X: np.ndarray, k: int = 2, n_init: int = 12, iters: int = 30):
@@ -591,7 +608,7 @@ def _extract_features(lines: list[dict], samples: np.ndarray, rate: int) -> list
         seg = wav[a:b]
         if len(seg) < int(0.35 * SR):
             continue
-        f0, rms_db = _estimate_f0_and_rms(seg, SR)
+        f0, rms_db, ac_pk = _estimate_f0_rms_ac(seg, SR)
         if rms_db <= -55.0:
             continue
         # Stereo side/mid energy ratio (0 for mono) catches wide/panned overlapping vocals.
@@ -640,6 +657,7 @@ def _extract_features(lines: list[dict], samples: np.ndarray, rate: int) -> list
             "f0": f0,
             "rms_db": rms_db,
             "side_mid": side_mid,
+            "ac_pk": ac_pk,
             "over": line.get("over") is not None,
         })
 
@@ -781,17 +799,17 @@ def _classify_cluster_gender(probs: list[list[float]]) -> str:
 
 
 def _map_clusters_to_voices(cluster_genders: list[str]) -> dict[int, str]:
-    """Map ordered singer clusters to karaoke colors:
+    """Map ordered singer clusters to karaoke colors (keeping Green='both' strictly for singing together):
     - Mixed gender -> Blue (v1) for male/child, Pink (v2) for female.
-    - Same-gender male (e.g. In The End) -> Blue (v1) for first singer, Green (both) for second.
-    - Same-gender female -> Pink (v2) for first singer, Green (both) for second.
+    - Same-gender male (e.g. In The End) -> Blue (v1) for first singer, Amber (v3) for second.
+    - Same-gender female -> Pink (v2) for first singer, Amber (v3) for second.
     """
     gset = set(cluster_genders)
     if "female" in gset and ("male" in gset or "child" in gset):
         return {i: ("v2" if g == "female" else "v1") for i, g in enumerate(cluster_genders)}
     if gset == {"female"}:
-        return {i: ("v2" if i == 0 else "both") for i in range(len(cluster_genders))}
-    return {i: ("v1" if i == 0 else "both") for i in range(len(cluster_genders))}
+        return {i: ("v2" if i == 0 else "v3") for i in range(len(cluster_genders))}
+    return {i: ("v1" if i == 0 else "v3") for i in range(len(cluster_genders))}
 
 
 def _to_mono_16k(samples: np.ndarray, rate: int) -> np.ndarray:
@@ -878,6 +896,7 @@ def _apply_cluster_map(lines: list[dict], features: list[dict], fit: list[dict],
                 float(np.median([opp_sims[i] for i in top])),
                 float(np.median([features[i]["rms_db"] for i in top])),
                 float(np.median([features[i].get("side_mid", 0.0) for i in top])),
+                float(np.median([features[i].get("ac_pk", 0.0) for i in top])),
             )
 
     voices = []
@@ -890,16 +909,21 @@ def _apply_cluster_map(lines: list[dict], features: list[dict], fit: list[dict],
         s_other = float(opp_sims[i])
         sm = float(f.get("side_mid", 0.0))
         rms = float(f["rms_db"])
-        balanced_both = s_other > -1.0 and margins_opp[i] < BOTH_MARGIN and best_sims[i] >= BOTH_MIN_SIM
+        ac = float(f.get("ac_pk", 0.0))
+        sm_base = solo_stats[primary][2] if primary in solo_stats else 0.0
+        pure_mono_solo = ac >= 0.91 and sm < max(0.03, sm_base * 1.6)
+        balanced_both = s_other > -1.0 and margins_opp[i] < BOTH_MARGIN and best_sims[i] >= BOTH_MIN_SIM and not pure_mono_solo
         ensemble_both = False
+        harmony_both = False
         wide_overlap = False
         if primary in solo_stats:
-            other_med, rms_med, sm_med = solo_stats[primary]
-            ensemble_both = s_other >= max(0.18, other_med + 0.11) and (
+            other_med, rms_med, sm_med, ac_med = solo_stats[primary]
+            ensemble_both = not pure_mono_solo and s_other >= max(0.18, other_med + 0.11) and (
                 rms >= rms_med + 1.8 or sm >= max(0.025, sm_med * 1.6)
             )
+            harmony_both = ac > 0.0 and ac_med > 0.0 and s_other >= max(0.18, other_med + 0.08) and ac <= ac_med - 0.10
             wide_overlap = sm >= max(0.12, sm_med * 3.0) and rms >= rms_med - 2.0
-        voices.append("both" if (balanced_both or ensemble_both or wide_overlap) else pv)
+        voices.append("both" if (balanced_both or ensemble_both or harmony_both or wide_overlap) else pv)
 
     # Smooth isolated low-margin outliers sandwiched between confident identical neighbors.
     smoothed = list(voices)
@@ -907,7 +931,7 @@ def _apply_cluster_map(lines: list[dict], features: list[dict], fit: list[dict],
         if voices[idx_f] == "both" or features[idx_f]["over"] or abs(float(margins_opp[idx_f])) >= 0.18:
             continue
         prev_v, next_v = voices[idx_f - 1], voices[idx_f + 1]
-        if prev_v in ("v1", "v2", "both") and prev_v == next_v:
+        if prev_v in ("v1", "v2", "v3") and prev_v == next_v:
             gap_prev = features[idx_f]["t0"] - features[idx_f - 1]["t1"]
             gap_next = features[idx_f + 1]["t0"] - features[idx_f]["t1"]
             if abs(float(margins_opp[idx_f - 1])) >= 0.20 and abs(float(margins_opp[idx_f + 1])) >= 0.20 and gap_prev <= 4.0 and gap_next <= 4.0:
@@ -949,14 +973,14 @@ def _assign_voices_with_gender(lines: list[dict], features: list[dict], wav16: n
         return lines, False
 
     if not gender_enabled():
-        _apply_cluster_map(lines, features, fit, labels2, centers2, {0: "v1", 1: "both"})
+        _apply_cluster_map(lines, features, fit, labels2, centers2, {0: "v1", 1: "v3"})
         return lines, False
 
     if not gender_weights_ready():
         start_gender_download()
         if allow_pending:
             return lines, True
-        _apply_cluster_map(lines, features, fit, labels2, centers2, {0: "v1", 1: "both"})
+        _apply_cluster_map(lines, features, fit, labels2, centers2, {0: "v1", 1: "v3"})
         return lines, True
 
     # Try K=3 when a song has enough substantial lines to hold 3 distinct singers (e.g. boy + man + woman).
@@ -1007,6 +1031,6 @@ def detect_with_status(lines: list[dict], samples: np.ndarray, rate: int, allow_
 
 
 def detect(lines: list[dict], samples: np.ndarray, rate: int) -> list[dict]:
-    """Tag duet lyric lines in place with voice='v1' (Blue), 'v2' (Pink), or 'both' (Green)."""
+    """Tag duet lyric lines in place with voice='v1' (Blue), 'v2' (Pink), 'v3' (Amber), or 'both' (Green)."""
     detect_with_status(lines, samples, rate, allow_pending=True)
     return lines
