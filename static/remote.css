@@ -457,3 +457,11 @@ body:not([data-theme=classic]) #cheers .react{background:#232a1e}
 .welcome svg{display:block;width:44px;height:44px;margin-bottom:18px;fill:none;stroke:var(--lime);stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
 .welcome p{font:700 40px/1.08 'Space Grotesk',sans-serif;letter-spacing:-.6px;text-wrap:balance;color:var(--ink)}
 body.bare .dock{display:none}
+.hero{container-type:inline-size}
+#skip{flex:none;white-space:nowrap}#skip:disabled{opacity:.4;cursor:default}
+.hero-section svg{flex:none}
+body:not([data-theme=classic]) .hero-section{height:48px;padding:0 16px;border:0;border-radius:24px;background:#ffffff1f}
+@container (max-width:400px){
+ body:not([data-theme=classic]) .hero-section{width:48px;padding:0;justify-content:center;gap:0}
+ body:not([data-theme=classic]) .hero-section span{display:none}
+}

@@ -59,6 +59,12 @@ let scrubbing=false;
 function showPosition(){
  if(!state)return;
  const position=livePosition(state),fraction=state.current?.duration?position/state.current.duration:0;
+ const section=$('skip'),points=state.sections;
+ const intro=!!(points&&position<points.intro),label=intro?'Skip intro':'Next song';
+ section.querySelector('span').textContent=label;section.setAttribute('aria-label',label);section.title=label;section.dataset.kind=intro?'intro':'next';
+ section.querySelector('path').setAttribute('d',intro?'m4 6 7 6-7 6M12 6l7 6-7 6':'m4 6 7 6-7 6M12 6l7 6-7 6M21 6v12');
+ const waiting=(state.transition_until||0)>(state.server_time||0)+(Date.now()/1000-state.received);
+ section.disabled=!state.current||waiting||!!state.intro_pending||!!state.next_pending||!state.player_audio;
  for(const id of ['hero-bar','dock-bar'])$(id).style.setProperty('--p',fraction);
  $('hero-position').textContent=clock(position);$('hero-bar').setAttribute('aria-valuetext',clock(position));
  if(!scrubbing){$('scrub').value=position;$('position').textContent=clock(position);syncRanges();}
@@ -70,7 +76,7 @@ $('scrub').oninput=()=>{scrubbing=true;$('position').textContent=clock(Number($(
 $('scrub').onchange=()=>{scrubbing=false;send({action:'seek',position:Number($('scrub').value)});};
 const playPause=()=>{haptic(8);send({action:state?.playing?'pause':'play'});};
 $('hero-play').onclick=$('dock-play').onclick=playPause;
-$('skip').onclick=()=>{haptic(12);send({action:'skip',key:state?.current?.key??null});};
+$('skip').onclick=()=>{if(state?.current){haptic(12);send({action:'skip_'+$('skip').dataset.kind,key:state.current.key});$('skip').disabled=true;}};
 $('tv-retry').onclick=()=>location.reload();
 // The dock hides while the card is on screen; when the card leaves, the dock rises and its art drops in.
 let heroVisible=false;
@@ -98,7 +104,7 @@ for(const button of document.querySelectorAll('.react'))button.onclick=()=>{
 };
 // Controls sheet: mix, key, speed, TV display and lyric fixes.
 function showControls(before){
- for(const id of ['skip','earlier','later','lyric-version','scrub','key-down','key-up'])$(id).disabled=!state.current;
+ for(const id of ['earlier','later','lyric-version','scrub','key-down','key-up'])$(id).disabled=!state.current;
  $('scrub').max=state.current?.duration||1;
  for(const [id,value] of [['vocal',state.vocal],['music',state.music],['speed',state.speed],['lyric-scale',state.lyric_scale]]){
   if(document.activeElement!==$(id)&&!gliding)$(id).value=value;$(`${id}-value`).textContent=`${Math.round(value*100)}%`;
