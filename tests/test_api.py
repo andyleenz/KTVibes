@@ -19,6 +19,7 @@ class APITests(unittest.TestCase):
         async def idle_worker(*args):
             await asyncio.Event().wait()
         self.patches = [patch.object(main, 'state', State()), patch.object(main, 'CACHE', Path(self.temp.name)),
+                        patch.object(main.power.SleepInhibitor, 'run', idle_worker),
                         patch.object(main.worker, 'run', idle_worker)]
         for item in self.patches:
             item.start()
