@@ -178,11 +178,14 @@ async def lyric_options(video_id: str, q: str = Query("", max_length=200)):
                        lyrics.candidates(meta["artist"], meta["title"], meta["duration"], (meta.get("source_title") or "",), exhaustive=True))
     except Exception as exc:
         raise lrclib_failed(exc) from exc
+    if q.strip():
+        found = sorted(found, key=lambda c: lyrics.search_rank(c, meta["artist"], meta["title"], meta["duration"]))[:20]
     options = []
     for c in found:
         raw = c.get("syncedLyrics") or ""
         lines = [line["text"] for line in lyrics.parse_lrc(raw) if line.get("text")]
         options.append({"id": c.get("id"), "track": c.get("trackName"), "artist": c.get("artistName"), "album": c.get("albumName"),
+                        "enhanced": lyrics.enhanced_sync(raw),
                         "language": lyrics.LANGUAGES[lyrics.script(raw)], "lines": len(lines), "preview": lines[:2], "current": raw == current,
                         # seconds longer (+) or shorter than this song: a big gap usually means another version
                         "difference": round(float(c.get("duration") or 0) - meta["duration"])})
