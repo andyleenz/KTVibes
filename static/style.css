@@ -4,7 +4,7 @@
 
 #backdrop{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;background:#000;z-index:-2}#ambient{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;z-index:-2;opacity:.3;filter:saturate(.8)}
 #video-shade{position:fixed;inset:0;background:linear-gradient(#0009,transparent 25%,transparent 40%,#0009 70%,#000e);z-index:-1}.tv{isolation:isolate}.tv.has-video{background:#000}.tv.has-video #performance{align-self:flex-end;padding-bottom:0}.tv.has-video .stage{height:calc(100vh - 150px*var(--ui,1))}  /* the bottom bar floats over the video and fades out, so the lyrics only clear it */.tv.has-video #lyrics{height:min(50vh,calc(25vh*max(1,var(--lyric-scale,1))));padding:7vh 0;mask-image:linear-gradient(transparent,black 18%,black 82%,transparent)}.tv.has-video #lyrics .lyric{font-size:clamp(26px,3.1vw,52px);color:#fff9;text-shadow:0 2px 5px #000,0 0 20px #000}.tv.has-video #lyrics .lyric.active{color:var(--wipe,var(--lime))}.tv.has-video #song-title{margin-bottom:0;font-size:16px;color:#fffc}.tv.has-video #song-artist{font-size:10px;margin-bottom:4px}.tv.has-video .tv-bottom{background:#0007;border-top-color:#ffffff20}
-#lyrics .lyric.active{filter:drop-shadow(0 2px 4px #000)}#lyrics .lyric.active .unit{--p:0;background:linear-gradient(90deg,var(--wipe,var(--lime)) calc(var(--p)*100%),#fff calc(var(--p)*100%));-webkit-background-clip:text;background-clip:text;color:transparent;text-shadow:none}
+#lyrics .lyric.active{filter:drop-shadow(0 2px 4px #000)}#lyrics .lyric.active .unit{--p:0;background:linear-gradient(90deg,var(--wipe,var(--lime)) calc(var(--p)*100%),var(--unsung,#fff) calc(var(--p)*100%));-webkit-background-clip:text;background-clip:text;color:transparent;text-shadow:none}
 #lyrics .unit.ruby{display:inline-block}#lyrics rt{display:none;font-family:'Noto Sans','DejaVu Sans',sans-serif;font-size:.32em;font-weight:500;letter-spacing:0;padding-bottom:.3em}[data-guide=latin] #lyrics rt:has(.latin:not(:empty)),[data-guide=hangul] #lyrics rt:has(.hangul:not(:empty)){display:revert}#lyrics rt>span{display:none}[data-guide=latin] #lyrics rt .latin,[data-guide=hangul] #lyrics rt .hangul{display:inline}[data-guide=latin] #lyrics .lyric,[data-guide=hangul] #lyrics .lyric{line-height:1.8}
 /* Scroll mode at the default 150% shows three lines. */
 #lyrics .lyric{font-size:calc(max(20px,2.67vw)*var(--lyric-scale,1.5))}.tv.has-video #lyrics .lyric{font-size:calc(max(22px,2.58vw)*var(--lyric-scale,1.5))}.track{cursor:pointer;padding:8px 0;background-clip:content-box;box-sizing:content-box}
@@ -115,7 +115,7 @@ body.intro .title-card :is(h1,p),body.intro .title-card::after{opacity:1;transfo
 [data-guide=jyutping] #lyrics rt:has(.jyutping:not(:empty)){display:revert}[data-guide=jyutping] #lyrics rt .jyutping{display:inline}[data-guide=jyutping] #lyrics .lyric{line-height:1.8}
 [data-guide=kana] #lyrics rt:has(.kana:not(:empty)){display:revert}[data-guide=kana] #lyrics rt .kana{display:inline}[data-guide=kana] #lyrics .lyric{line-height:1.8}
 /* A kanji word's kana spans its units rather than sitting inside one, so the reading wipes by itself (tv.js sets its --p). */
-#lyrics ruby.kana-group{ruby-align:center}#lyrics .lyric.active .kana-group rt{--p:0}#lyrics .lyric.active .kana-group rt>span{background:linear-gradient(90deg,var(--wipe,var(--lime)) calc(var(--p)*100%),#fff calc(var(--p)*100%));-webkit-background-clip:text;background-clip:text;color:transparent;text-shadow:none}
+#lyrics ruby.kana-group{ruby-align:center}#lyrics .lyric.active .kana-group rt{--p:0}#lyrics .lyric.active .kana-group rt>span{background:linear-gradient(90deg,var(--wipe,var(--lime)) calc(var(--p)*100%),var(--unsung,#fff) calc(var(--p)*100%));-webkit-background-clip:text;background-clip:text;color:transparent;text-shadow:none}
 /* Room display settings. Blur suits lyric videos, whose own lyrics clash with ours; the slight zoom hides blurred edges. */
 .tv[data-video=blur] #backdrop{filter:blur(28px) brightness(.7);scale:1.12}
 .tv[data-lyrics=off] #lyrics,.tv[data-lyrics=off] #no-lyrics{visibility:hidden}
@@ -248,13 +248,13 @@ body:has(#enable:not([hidden])) #tv-bottom{visibility:hidden}@media (max-height:
 /* When the bar tucks away after 3s still, the remote and fullscreen buttons go with it (this outranks the 0.75 above). */
 .tv:not([data-theme=classic]).still .open-remote{opacity:0;pointer-events:none}
 .tv:not([data-theme=classic]) .peek small{margin-left:.8em;font-size:.85em;font-weight:500;color:#ffffff99}
-/* Duet colours: first singer blue, second singer pink, same-gender alternate amber, together green. */
-.tv[data-duet=auto] #lyrics .lyric[data-voice=v1]{--wipe:#4dc9ff;color:#95c7e0}
-.tv[data-duet=auto] #lyrics .lyric[data-voice=v2]{--wipe:#ff75b5;color:#e09ec0}
-.tv[data-duet=auto] #lyrics .lyric[data-voice=v3]{--wipe:#ffbe4d;color:#e0c28e}
-.tv[data-duet=auto] #lyrics .lyric[data-voice=both]{--wipe:#5ef29b;color:#98ddb4}
-.tv.has-video[data-duet=auto] #lyrics .lyric[data-voice=v1]{color:#bfeaffcc}
-.tv.has-video[data-duet=auto] #lyrics .lyric[data-voice=v2]{color:#ffcce5cc}
-.tv.has-video[data-duet=auto] #lyrics .lyric[data-voice=v3]{color:#ffe6b8cc}
-.tv.has-video[data-duet=auto] #lyrics .lyric[data-voice=both]{color:#c4f9dacc}
-.tv[data-duet=auto] #lyrics .lyric.active[data-voice]{color:var(--wipe)}
+/* Duet colours: waiting/unsung text uses a soft tint (--unsung) and wipes directly into full --wipe without flashing white. */
+.tv[data-duet=auto] #lyrics .lyric[data-voice=v1]{--wipe:#4dc9ff;--unsung:#6699b3;color:var(--unsung)}
+.tv[data-duet=auto] #lyrics .lyric[data-voice=v2]{--wipe:#ff75b5;--unsung:#b36b8e;color:var(--unsung)}
+.tv[data-duet=auto] #lyrics .lyric[data-voice=v3]{--wipe:#ffbe4d;--unsung:#b38f54;color:var(--unsung)}
+.tv[data-duet=auto] #lyrics .lyric[data-voice=both]{--wipe:#5ef29b;--unsung:#62a882;color:var(--unsung)}
+.tv.has-video[data-duet=auto] #lyrics .lyric[data-voice=v1]{--unsung:#6fa7c4}
+.tv.has-video[data-duet=auto] #lyrics .lyric[data-voice=v2]{--unsung:#c47a9e}
+.tv.has-video[data-duet=auto] #lyrics .lyric[data-voice=v3]{--unsung:#c49d5e}
+.tv.has-video[data-duet=auto] #lyrics .lyric[data-voice=both]{--unsung:#6eb590}
+.tv[data-duet=auto] #lyrics .lyric.active[data-voice],.tv[data-duet=auto][data-lyrics=two] #lyrics .lyric.past[data-voice]{color:var(--wipe)}

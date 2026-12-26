@@ -433,11 +433,12 @@ body:not([data-theme=classic]) #cheers .react{background:#232a1e}
 .lv-lines p.past{color:#ffffff40}.lv-lines p.next{color:#ffffff73}.lv-lines p.now{color:#ffffff59}
 .lv-lines p:not(.now) .w{color:inherit}
 .lv-lines p.now .w.sung{color:var(--wipe,var(--lime))}  /* lime like the TV's wipe */
-.lv-lines p.now .w.cur{background:linear-gradient(90deg,var(--wipe,var(--lime)) var(--f,0%),#ffffff59 var(--f,0%));-webkit-background-clip:text;background-clip:text;color:transparent}
-#lyrics-view[data-duet=auto] .lv-lines p[data-voice=v1]{--wipe:#4dc9ff}
-#lyrics-view[data-duet=auto] .lv-lines p[data-voice=v2]{--wipe:#ff75b5}
-#lyrics-view[data-duet=auto] .lv-lines p[data-voice=v3]{--wipe:#ffbe4d}
-#lyrics-view[data-duet=auto] .lv-lines p[data-voice=both]{--wipe:#5ef29b}
+.lv-lines p.now .w.cur{background:linear-gradient(90deg,var(--wipe,var(--lime)) var(--f,0%),var(--unsung,#ffffff59) var(--f,0%));-webkit-background-clip:text;background-clip:text;color:transparent}
+#lyrics-view[data-duet=auto] .lv-lines p[data-voice=v1]{--wipe:#4dc9ff;--unsung:#4dc9ff73}
+#lyrics-view[data-duet=auto] .lv-lines p[data-voice=v2]{--wipe:#ff75b5;--unsung:#ff75b573}
+#lyrics-view[data-duet=auto] .lv-lines p[data-voice=v3]{--wipe:#ffbe4d;--unsung:#ffbe4d73}
+#lyrics-view[data-duet=auto] .lv-lines p[data-voice=both]{--wipe:#5ef29b;--unsung:#5ef29b73}
+#lyrics-view[data-duet=auto]:not(.editing) .lv-lines p[data-voice]:not(.past){color:var(--unsung)}
 #lyrics-view.editing #lv-more,#lyrics-view.editing .lv-foot{display:none}
 #lyrics-view.editing .lv-lines p{padding-left:14px;border-left:4px solid #ffffff24;border-radius:3px;color:#ffffffbf;user-select:none}
 #lyrics-view.editing .lv-lines p[data-voice=v1]{color:#4dc9ff;border-left-color:#4dc9ff}
