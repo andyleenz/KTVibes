@@ -8,7 +8,7 @@ import soundfile as sf
 from . import align, duet, guides, songbook, stems, youtube, lyrics
 
 log = logging.getLogger(__name__)
-TIMING_VERSION = 12  # bump when alignment or duet detection changes, so cached timing is rebuilt
+TIMING_VERSION = 13  # bump when alignment or duet detection changes, so cached timing is rebuilt
 GUIDES_VERSION = 1  # bump when guide output changes: cached timing keeps, and only the guides are redone
 # (Korean romanization keeps a reading it already has, so changing it needs a TIMING_VERSION bump.)
 LYRICS_RECHECK = 7 * 86400  # a song LRCLIB had no lyrics for is looked up again after this long
@@ -55,10 +55,12 @@ def add_guides(lines: list[dict]) -> list[dict]:
     """Every pronunciation guide; each writes only its own unit slots, so cached lines can be redone."""
     return lyrics.add_kana(lyrics.add_jyutping(guides.add_hangul(lyrics.add_korean_romanization(lyrics.add_pinyin(lyrics.add_romaji(lines))))))
 
-def save_timed(folder: Path, key: str, aligned: bool, lines: list[dict], voices_edited: bool = False):
+def save_timed(folder: Path, key: str, aligned: bool, lines: list[dict], voices_edited: bool = False, gender_pending: bool = False):
     payload = {"key": key, "aligned": aligned, "guides": GUIDES_VERSION, "lines": lines}
     if voices_edited:
         payload["voices_edited"] = True
+    if gender_pending:
+        payload["gender_pending"] = True
     temporary = folder / "timed.tmp"
     temporary.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
     temporary.replace(folder / "timed.json")
@@ -111,7 +113,7 @@ def redetect_voices(folder: Path, lines: list[dict]) -> list[dict]:
                 if src.get("voice") and line.get("text"):
                     line["voice"] = src["voice"]
     samples, rate = sf.read(vocals, dtype="float32")
-    duet.detect(fresh, samples, rate)
+    duet.detect_with_status(fresh, samples, rate, allow_pending=False)
     return fresh
 
 def timed_lyrics(folder: Path, raw: str, samples_path: Path, lines: list[dict], progress=None) -> list[dict]:
@@ -127,12 +129,27 @@ def timed_lyrics(folder: Path, raw: str, samples_path: Path, lines: list[dict], 
     except (OSError, ValueError, KeyError, AttributeError):
         lines_cached = None
     if lines_cached is not None:
+        gender_pending = bool(cached.get("gender_pending"))
+        if gender_pending and not cached.get("voices_edited") and duet.gender_enabled() and duet.gender_weights_ready():
+            try:
+                for line in lines_cached:
+                    line.pop("voice", None)
+                parsed = lyrics.parse_lrc(raw)
+                if len(parsed) == len(lines_cached) and any(p.get("voice") for p in parsed):
+                    for line, src in zip(lines_cached, parsed):
+                        if src.get("voice") and line.get("text"):
+                            line["voice"] = src["voice"]
+                samples, rate = sf.read(samples_path, dtype="float32")
+                gender_pending = duet.detect_with_status(lines_cached, samples, rate, allow_pending=True)
+                save_timed(folder, key, cached.get("aligned", True), lines_cached, voices_edited=False, gender_pending=gender_pending)
+            except Exception:
+                log.exception("Could not upgrade duet gender colors for %s", folder.name)
         if cached.get("guides") != GUIDES_VERSION:
             # Guides are quick to redo: songs cached before a guide changed get them without aligning again.
             # Failing that (say, a read-only cache) still leaves the timing, which is the slow part.
             try:
                 add_guides(lines_cached)
-                save_timed(folder, key, cached.get("aligned", True), lines_cached, voices_edited=bool(cached.get("voices_edited")))
+                save_timed(folder, key, cached.get("aligned", True), lines_cached, voices_edited=bool(cached.get("voices_edited")), gender_pending=gender_pending)
             except Exception:
                 log.exception("Could not refresh the guides for %s", folder.name)
         return lines_cached
@@ -158,15 +175,16 @@ def timed_lyrics(folder: Path, raw: str, samples_path: Path, lines: list[dict], 
         and isinstance(cached.get("lines"), list)
         and len(cached["lines"]) == len(lines)
     )
+    gender_pending = False
     if voices_edited:
         _apply_saved_voices(lines, cached["lines"])
     else:
         try:
-            duet.detect(lines, samples, rate)
+            gender_pending = duet.detect_with_status(lines, samples, rate, allow_pending=True)
         except Exception:
             log.exception("Duet detection unavailable for %s", folder.name)
     lines = add_guides(lines)
-    save_timed(folder, key, aligned, lines, voices_edited=voices_edited)
+    save_timed(folder, key, aligned, lines, voices_edited=voices_edited, gender_pending=gender_pending)
     return lines
 
 class Removed(Exception):

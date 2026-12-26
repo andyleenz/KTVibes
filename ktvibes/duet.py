@@ -20,9 +20,12 @@ log = logging.getLogger(__name__)
 
 WEIGHTS_URL = "https://huggingface.co/Wespeaker/wespeaker-ecapa-tdnn512-LM/resolve/main/avg_model.pt"
 WEIGHTS_NAME = "ecapa_tdnn512_lm.pt"
+GENDER_WEIGHTS_URL = "https://huggingface.co/audeering/wav2vec2-large-robust-6-ft-age-gender/resolve/main/pytorch_model.bin"
+GENDER_WEIGHTS_NAME = "w2v2_6_age_gender.bin"
 SR = 16000
 WIN_FRAMES = 200  # 2.0 s at 10 ms hop
 STEP_FRAMES = 50  # 0.5 s stride
+GENDER_CLIP_SAMPLES = 5 * SR  # fixed 5.0 s padded batch length
 
 # Duet detection gates calibrated against ECAPA-TDNN512-LM cosine distances.
 MIN_CDIST = 0.56       # minimum cosine distance between v1 and v2 centroids
@@ -32,14 +35,33 @@ MIN_MINOR_COUNT = 3    # and at least 3 substantial lines
 BOTH_MARGIN = 0.08     # |sim(v2) - sim(v1)| below this -> "both"
 BOTH_MIN_SIM = 0.25    # at least one centroid must still match moderately well
 
+# K=3 gate (activates for 3-singer songs like A Million Dreams: boy + man + woman).
+K3_MIN_CDIST = 0.44
+K3_MIN_SIL = 0.21
+K3_MIN_SHARE = 0.15
+K3_MIN_COUNT = 4
+
 _BOTH_TAGS = {"both", "all", "duet", "choir", "v3", "v1000"}
 _model = None
 _lock = threading.Lock()
+_gender_model = None
+_gender_device = "cpu"
+_gender_lock = threading.Lock()
+_gender_dl_lock = threading.Lock()
+_gender_dl_thread = None
 
 
 def enabled() -> bool:
     """Disable via KTVIBES_DUET=0/false/off/no."""
     value = os.environ.get("KTVIBES_DUET", "").strip().lower()
+    return value not in ("0", "false", "off", "no")
+
+
+def gender_enabled() -> bool:
+    """Disable the 363 MB age/gender classifier via KTVIBES_DUET_GENDER=0/false/off/no."""
+    if not enabled():
+        return False
+    value = os.environ.get("KTVIBES_DUET_GENDER", "").strip().lower()
     return value not in ("0", "false", "off", "no")
 
 
@@ -74,6 +96,202 @@ def _ensure_weights() -> Path:
         tmp.write_bytes(resp.read())
     tmp.replace(path)
     return path
+
+
+def _gender_weights_path() -> Path:
+    custom = os.environ.get("KTVIBES_AGE_GENDER_CACHE", "").strip()
+    if custom:
+        p = Path(custom)
+        return p / GENDER_WEIGHTS_NAME if p.is_dir() or not p.suffix else p
+    candidates = []
+    torch_home = os.environ.get("TORCH_HOME", "").strip()
+    if torch_home:
+        candidates.append(Path(torch_home) / "age_gender" / GENDER_WEIGHTS_NAME)
+    local_app = os.environ.get("LOCALAPPDATA", "").strip()
+    if local_app:
+        candidates.append(Path(local_app) / "Programs" / "KTVibes" / "cache" / "models" / "age_gender" / GENDER_WEIGHTS_NAME)
+    for cand in candidates:
+        if cand.is_file():
+            return cand
+    repo_root = Path(__file__).resolve().parent.parent
+    return repo_root / "cache" / "models" / "age_gender" / GENDER_WEIGHTS_NAME
+
+
+def gender_weights_ready() -> bool:
+    path = _gender_weights_path()
+    return path.is_file() and path.stat().st_size > 300_000_000
+
+
+def start_gender_download() -> None:
+    """Download the 363 MB age/gender model in a daemon thread so songs never stall."""
+    global _gender_dl_thread
+    if gender_weights_ready():
+        return
+    with _gender_dl_lock:
+        if gender_weights_ready():
+            return
+        if _gender_dl_thread is not None and _gender_dl_thread.is_alive():
+            return
+        path = _gender_weights_path()
+
+        def _download():
+            tmp = path.with_suffix(".tmp")
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                log.info("Downloading duet age/gender model in background to %s", path)
+                req = urllib.request.Request(GENDER_WEIGHTS_URL, headers={"User-Agent": "KTVibes"})
+                with urllib.request.urlopen(req, timeout=300) as resp, open(tmp, "wb") as out:
+                    while True:
+                        chunk = resp.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        out.write(chunk)
+                tmp.replace(path)
+                log.info("Finished downloading duet age/gender model to %s", path)
+            except Exception:
+                log.exception("Background download of duet age/gender model failed")
+                try:
+                    tmp.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+        _gender_dl_thread = threading.Thread(target=_download, name="duet-gender-dl", daemon=True)
+        _gender_dl_thread.start()
+
+
+def _build_age_gender_model():
+    import torch
+    import torch.nn as nn
+    from torchaudio.models.wav2vec2 import wav2vec2_model
+
+    class ModelHead(nn.Module):
+        def __init__(self, hidden_size: int, num_labels: int):
+            super().__init__()
+            self.dense = nn.Linear(hidden_size, hidden_size)
+            self.dropout = nn.Dropout(0.1)
+            self.out_proj = nn.Linear(hidden_size, num_labels)
+
+        def forward(self, features):
+            x = self.dropout(features)
+            x = self.dense(x)
+            x = torch.tanh(x)
+            x = self.dropout(x)
+            return self.out_proj(x)
+
+    class AgeGenderModel(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.backbone = wav2vec2_model(
+                extractor_mode="layer_norm",
+                extractor_conv_layer_config=[
+                    (512, 10, 5), (512, 3, 2), (512, 3, 2), (512, 3, 2),
+                    (512, 3, 2), (512, 2, 2), (512, 2, 2),
+                ],
+                extractor_conv_bias=True,
+                encoder_embed_dim=1024,
+                encoder_projection_dropout=0.0,
+                encoder_pos_conv_kernel=128,
+                encoder_pos_conv_groups=16,
+                encoder_num_layers=6,
+                encoder_num_heads=16,
+                encoder_attention_dropout=0.0,
+                encoder_ff_interm_features=4096,
+                encoder_ff_interm_dropout=0.0,
+                encoder_dropout=0.0,
+                encoder_layer_norm_first=True,
+                encoder_layer_drop=0.0,
+                aux_num_out=None,
+            )
+            self.age = ModelHead(1024, 1)
+            self.gender = ModelHead(1024, 3)
+
+        def forward(self, wav: torch.Tensor, lengths: torch.Tensor | None = None):
+            hidden_states, out_lengths = self.backbone(wav, lengths)
+            if out_lengths is None:
+                pooled = hidden_states.mean(dim=1)
+            else:
+                max_t = hidden_states.shape[1]
+                mask = torch.arange(max_t, device=hidden_states.device).unsqueeze(0) < out_lengths.unsqueeze(1)
+                mask_f = mask.unsqueeze(-1).to(hidden_states.dtype)
+                pooled = (hidden_states * mask_f).sum(dim=1) / mask_f.sum(dim=1).clamp_min(1.0)
+            # Empirically verified column order for 6-layer model: [female, male, child].
+            return torch.softmax(self.gender(pooled), dim=1)
+
+    return AgeGenderModel()
+
+
+def _select_gender_device() -> str:
+    import torch
+    try:
+        from . import device as dev_mod
+        return str(dev_mod.select())
+    except Exception:
+        return "cuda:0" if torch.cuda.is_available() else "cpu"
+
+
+def _load_gender():
+    global _gender_model, _gender_device
+    if _gender_model is None:
+        with _gender_lock:
+            if _gender_model is None:
+                import torch
+                path = _gender_weights_path()
+                model = _build_age_gender_model()
+                raw_sd = torch.load(path, map_location="cpu", weights_only=True)
+                bb_sd, age_sd, gender_sd = {}, {}, {}
+                for k, v in raw_sd.items():
+                    if k == "wav2vec2.masked_spec_embed":
+                        continue
+                    elif k.startswith("wav2vec2.feature_extractor."):
+                        bb_sd["feature_extractor." + k[len("wav2vec2.feature_extractor."):]] = v
+                    elif k.startswith("wav2vec2.feature_projection."):
+                        bb_sd["encoder.feature_projection." + k[len("wav2vec2.feature_projection."):]] = v
+                    elif k.startswith("wav2vec2.encoder."):
+                        rest = k[len("wav2vec2.encoder."):]
+                        if rest == "pos_conv_embed.conv.weight_g":
+                            rest = "pos_conv_embed.conv.parametrizations.weight.original0"
+                        elif rest == "pos_conv_embed.conv.weight_v":
+                            rest = "pos_conv_embed.conv.parametrizations.weight.original1"
+                        bb_sd["encoder.transformer." + rest] = v
+                    elif k.startswith("age."):
+                        age_sd[k[len("age."):]] = v
+                    elif k.startswith("gender."):
+                        gender_sd[k[len("gender."):]] = v
+                    else:
+                        raise RuntimeError(f"Unmapped age/gender checkpoint key: {k}")
+                model.backbone.load_state_dict(bb_sd, strict=True)
+                model.age.load_state_dict(age_sd, strict=True)
+                model.gender.load_state_dict(gender_sd, strict=True)
+                dev = _select_gender_device()
+                model.to(dev)
+                model.eval()
+                _gender_device = dev
+                _gender_model = model
+    return _gender_model, _gender_device
+
+
+def _score_gender_clips(clips: list[np.ndarray]) -> list[list[float]]:
+    """Score clips in one fixed-length (N, 80000) batch. Returns [[female, male, child], ...]."""
+    import torch
+    if not clips:
+        return []
+    model, dev = _load_gender()
+    buf = np.zeros((len(clips), GENDER_CLIP_SAMPLES), dtype=np.float32)
+    lens = []
+    for i, c in enumerate(clips):
+        seg = np.asarray(c, dtype=np.float32)[:GENDER_CLIP_SAMPLES]
+        normed = (seg - float(seg.mean())) / math.sqrt(float(seg.var()) + 1e-7)
+        buf[i, : len(normed)] = normed
+        lens.append(len(normed))
+    x = torch.from_numpy(buf).to(dev)
+    lengths = torch.tensor(lens, dtype=torch.long, device=dev)
+    with torch.no_grad():
+        if dev.startswith("cuda"):
+            with torch.amp.autocast("cuda", dtype=torch.float16):
+                probs = model(x, lengths)
+        else:
+            probs = model(x, lengths)
+    return probs.float().cpu().numpy().tolist()
 
 
 def _build_ecapa():
@@ -210,9 +428,18 @@ def _load():
 
 
 def warm():
-    """Preload the duet model on CPU if enabled."""
-    if enabled():
-        _load()
+    """Preload the duet model on CPU (and warm or start background download for age/gender)."""
+    if not enabled():
+        return
+    _load()
+    if gender_enabled():
+        if gender_weights_ready():
+            try:
+                _score_gender_clips([np.zeros(SR, dtype=np.float32), np.zeros(2 * SR, dtype=np.float32)])
+            except Exception:
+                log.exception("Could not warm duet age/gender model")
+        else:
+            start_gender_download()
 
 
 def _natural_key(tag: str):
@@ -539,11 +766,247 @@ def _assign_voices(lines: list[dict], features: list[dict]) -> list[dict]:
     return lines
 
 
-def detect(lines: list[dict], samples: np.ndarray, rate: int) -> list[dict]:
-    """Tag duet lyric lines in place with voice='v1' (lower), 'v2' (higher), or 'both'."""
+def _classify_cluster_gender(probs: list[list[float]]) -> str:
+    """Classify a singer cluster from [[female, male, child], ...] probabilities."""
+    P = np.asarray(probs, dtype=np.float64)
+    if P.size == 0:
+        return "male"
+    if float(P[:, 2].mean()) >= 0.12 or int((P[:, 2] >= 0.25).sum()) >= 2:
+        return "child"
+    if float(P[:, 0].mean()) >= 0.60 and float(np.percentile(P[:, 1], 75)) < 0.30:
+        return "female"
+    if float(P[:, 1].mean()) >= 0.30 or float(np.percentile(P[:, 1], 75)) >= 0.35:
+        return "male"
+    return "female" if float(P[:, 0].mean()) >= 0.70 else "male"
+
+
+def _map_clusters_to_voices(cluster_genders: list[str]) -> dict[int, str]:
+    """Map ordered singer clusters to karaoke colors:
+    - Mixed gender -> Blue (v1) for male/child, Pink (v2) for female.
+    - Same-gender male (e.g. In The End) -> Blue (v1) for first singer, Green (both) for second.
+    - Same-gender female -> Pink (v2) for first singer, Green (both) for second.
+    """
+    gset = set(cluster_genders)
+    if "female" in gset and ("male" in gset or "child" in gset):
+        return {i: ("v2" if g == "female" else "v1") for i, g in enumerate(cluster_genders)}
+    if gset == {"female"}:
+        return {i: ("v2" if i == 0 else "both") for i in range(len(cluster_genders))}
+    return {i: ("v1" if i == 0 else "both") for i in range(len(cluster_genders))}
+
+
+def _to_mono_16k(samples: np.ndarray, rate: int) -> np.ndarray:
+    import torch
+    import torchaudio
+    mono = samples.mean(axis=1) if samples.ndim == 2 else samples
+    mono = np.asarray(mono, dtype=np.float32)
+    return torchaudio.functional.resample(torch.from_numpy(mono), rate, SR).numpy() if rate != SR else mono
+
+
+def _order_clusters(fit: list[dict], labels: np.ndarray, centers: np.ndarray, k: int):
+    order = []
+    for j in range(k):
+        ts = sorted(fit[i]["t0"] for i in range(len(fit)) if labels[i] == j)[:3]
+        order.append((float(np.median(ts)) if ts else float("inf"), j))
+    order.sort()
+    remap = {old: new for new, (_, old) in enumerate(order)}
+    return np.array([remap[int(l)] for l in labels], dtype=int), centers[[old for _, old in order]]
+
+
+def _select_top_gender_clips(fit: list[dict], labels: np.ndarray, centers: np.ndarray, cluster: int, wav16: np.ndarray, k_top: int) -> list[np.ndarray]:
+    E = np.stack([f["embed"] for f in fit], axis=0)
+    sims = E @ centers.T
+    idx_c = np.flatnonzero(labels == cluster)
+    ranked = []
+    for i in idx_c:
+        other = max(float(sims[i, j]) for j in range(len(centers)) if j != cluster)
+        ranked.append((float(sims[i, cluster] - other), int(i)))
+    ranked.sort(reverse=True)
+    clips = []
+    for _, fi in ranked[:k_top]:
+        f = fit[fi]
+        a, b = max(0, int(round(f["t0"] * SR))), min(len(wav16), int(round(f["t1"] * SR)))
+        seg = wav16[a:b][:GENDER_CLIP_SAMPLES]
+        if len(seg) >= 800:
+            clips.append(seg)
+    return clips
+
+
+def _apply_cluster_map(lines: list[dict], features: list[dict], fit: list[dict], labels: np.ndarray, centers: np.ndarray, voice_map: dict[int, str]) -> list[dict]:
+    k = len(centers)
+    E_fit = np.stack([f["embed"] for f in fit], axis=0)
+    sims_fit = E_fit @ centers.T
+    pure = []
+    for j in range(k):
+        idx_j = np.flatnonzero(labels == j)
+        other_j = np.max(np.delete(sims_fit[idx_j], j, axis=1), axis=1)
+        scores_j = sims_fit[idx_j, j] - other_j
+        if len(idx_j) >= 4:
+            cutoff = float(np.percentile(scores_j, 35))
+            keep_j = idx_j[scores_j >= cutoff]
+            if len(keep_j) >= 2:
+                idx_j = keep_j
+        m = E_fit[idx_j].mean(axis=0)
+        pure.append(m / max(float(np.linalg.norm(m)), 1e-9))
+    pure_centers = np.stack(pure, axis=0)
+
+    E_all = np.stack([f["embed"] for f in features], axis=0)
+    sims = E_all @ pure_centers.T
+    primaries = np.argmax(sims, axis=1)
+
+    opp_sims = np.full(len(features), -1.0, dtype=np.float32)
+    best_sims = np.zeros(len(features), dtype=np.float32)
+    margins_opp = np.full(len(features), 1.0, dtype=np.float32)
+    for i in range(len(features)):
+        p = int(primaries[i])
+        pv = voice_map[p]
+        best_sims[i] = float(sims[i, p])
+        opp = [j for j in range(k) if voice_map[j] != pv]
+        if opp:
+            opp_sims[i] = max(float(sims[i, j]) for j in opp)
+            margins_opp[i] = best_sims[i] - opp_sims[i]
+
+    solo_stats = {}
+    for j in range(k):
+        pv = voice_map[j]
+        if pv == "both":
+            continue
+        idx_j = [i for i in range(len(features)) if int(primaries[i]) == j and not features[i]["over"] and features[i]["dur"] >= 1.0]
+        if idx_j:
+            idx_j.sort(key=lambda i: float(margins_opp[i]), reverse=True)
+            top = idx_j[: max(2, len(idx_j) // 2)]
+            solo_stats[j] = (
+                float(np.median([opp_sims[i] for i in top])),
+                float(np.median([features[i]["rms_db"] for i in top])),
+                float(np.median([features[i].get("side_mid", 0.0) for i in top])),
+            )
+
+    voices = []
+    for i, f in enumerate(features):
+        primary = int(primaries[i])
+        pv = voice_map[primary]
+        if pv == "both":
+            voices.append("both")
+            continue
+        s_other = float(opp_sims[i])
+        sm = float(f.get("side_mid", 0.0))
+        rms = float(f["rms_db"])
+        balanced_both = s_other > -1.0 and margins_opp[i] < BOTH_MARGIN and best_sims[i] >= BOTH_MIN_SIM
+        ensemble_both = False
+        wide_overlap = False
+        if primary in solo_stats:
+            other_med, rms_med, sm_med = solo_stats[primary]
+            ensemble_both = s_other >= max(0.18, other_med + 0.11) and (
+                rms >= rms_med + 1.8 or sm >= max(0.025, sm_med * 1.6)
+            )
+            wide_overlap = sm >= max(0.12, sm_med * 3.0) and rms >= rms_med - 2.0
+        voices.append("both" if (balanced_both or ensemble_both or wide_overlap) else pv)
+
+    # Smooth isolated low-margin outliers sandwiched between confident identical neighbors.
+    smoothed = list(voices)
+    for idx_f in range(1, len(features) - 1):
+        if voices[idx_f] == "both" or features[idx_f]["over"] or abs(float(margins_opp[idx_f])) >= 0.18:
+            continue
+        prev_v, next_v = voices[idx_f - 1], voices[idx_f + 1]
+        if prev_v in ("v1", "v2", "both") and prev_v == next_v:
+            gap_prev = features[idx_f]["t0"] - features[idx_f - 1]["t1"]
+            gap_next = features[idx_f + 1]["t0"] - features[idx_f]["t1"]
+            if abs(float(margins_opp[idx_f - 1])) >= 0.20 and abs(float(margins_opp[idx_f + 1])) >= 0.20 and gap_prev <= 4.0 and gap_next <= 4.0:
+                smoothed[idx_f] = prev_v
+
+    assigned = {}
+    for f, voice in zip(features, smoothed):
+        lines[f["index"]]["voice"] = voice
+        assigned[f["index"]] = voice
+
+    if assigned:
+        known = sorted(assigned)
+        for idx, line in enumerate(lines):
+            if idx in assigned or not line.get("text") or not line.get("units"):
+                continue
+            nearest = min(known, key=lambda j: abs(j - idx))
+            line["voice"] = assigned[nearest]
+    return lines
+
+
+def _assign_voices_with_gender(lines: list[dict], features: list[dict], wav16: np.ndarray, allow_pending: bool = True) -> tuple[list[dict], bool]:
+    """Cluster singers with ECAPA, then classify cluster gender/age to pick the right palette.
+
+    Returns `(lines, gender_pending)`. When gender weights are still downloading in the background
+    and `allow_pending=True`, lines are left untagged (default color) so the song plays right away.
+    """
+    fit = [f for f in features if f["dur"] >= 1.0 and not f["over"] and f["rms_db"] > -50.0]
+    if len(fit) < 6:
+        return lines, False
+
+    E_fit = np.stack([f["embed"] for f in fit], axis=0)
+    labels2, centers2 = _spherical_kmeans(E_fit, k=2)
+    labels2, centers2 = _order_clusters(fit, labels2, centers2, k=2)
+    cdist2 = float(1.0 - (centers2[0] @ centers2[1]))
+    sil2 = _cosine_silhouette(E_fit, labels2)
+    count0, count1 = int(np.sum(labels2 == 0)), int(np.sum(labels2 == 1))
+    minor_count = min(count0, count1)
+    if cdist2 < MIN_CDIST or sil2 < MIN_SIL or (minor_count / len(labels2)) < MIN_MINOR_SHARE or minor_count < MIN_MINOR_COUNT:
+        return lines, False
+
+    if not gender_enabled():
+        _apply_cluster_map(lines, features, fit, labels2, centers2, {0: "v1", 1: "both"})
+        return lines, False
+
+    if not gender_weights_ready():
+        start_gender_download()
+        if allow_pending:
+            return lines, True
+        _apply_cluster_map(lines, features, fit, labels2, centers2, {0: "v1", 1: "both"})
+        return lines, True
+
+    # Try K=3 when a song has enough substantial lines to hold 3 distinct singers (e.g. boy + man + woman).
+    chosen_labels, chosen_centers, chosen_genders = None, None, None
+    if len(fit) >= 12:
+        labels3, centers3 = _spherical_kmeans(E_fit, k=3)
+        labels3, centers3 = _order_clusters(fit, labels3, centers3, k=3)
+        counts3 = [int(np.sum(labels3 == j)) for j in range(3)]
+        dists3 = [float(1.0 - (centers3[a] @ centers3[b])) for a in range(3) for b in range(a + 1, 3)]
+        sil3 = _cosine_silhouette(E_fit, labels3)
+        if min(dists3) >= K3_MIN_CDIST and sil3 >= K3_MIN_SIL and min(counts3) >= max(K3_MIN_COUNT, int(K3_MIN_SHARE * len(fit))):
+            clips3, cuts3 = [], []
+            for j in range(3):
+                cj = _select_top_gender_clips(fit, labels3, centers3, j, wav16, 5)
+                cuts3.append((len(clips3), len(clips3) + len(cj)))
+                clips3.extend(cj)
+            probs3 = _score_gender_clips(clips3)
+            genders3 = [_classify_cluster_gender(probs3[a:b]) for a, b in cuts3]
+            if len(set(genders3)) >= 2:
+                chosen_labels, chosen_centers, chosen_genders = labels3, centers3, genders3
+
+    if chosen_labels is None:
+        clips2_0 = _select_top_gender_clips(fit, labels2, centers2, 0, wav16, 6)
+        clips2_1 = _select_top_gender_clips(fit, labels2, centers2, 1, wav16, 6)
+        probs2 = _score_gender_clips(clips2_0 + clips2_1)
+        chosen_genders = [
+            _classify_cluster_gender(probs2[: len(clips2_0)]),
+            _classify_cluster_gender(probs2[len(clips2_0) :]),
+        ]
+        chosen_labels, chosen_centers = labels2, centers2
+
+    voice_map = _map_clusters_to_voices(chosen_genders)
+    log.info("Duet gender classification: %s -> %s", chosen_genders, voice_map)
+    _apply_cluster_map(lines, features, fit, chosen_labels, chosen_centers, voice_map)
+    return lines, False
+
+
+def detect_with_status(lines: list[dict], samples: np.ndarray, rate: int, allow_pending: bool = True) -> bool:
+    """Tag duet lyric lines in place. Returns True if gender weights are still downloading."""
     if not lines or not enabled():
-        return lines
+        return False
     if _normalize_lrc_voices(lines):
-        return lines
+        return False
     features = _extract_features(lines, samples, rate)
-    return _assign_voices(lines, features)
+    wav16 = _to_mono_16k(samples, rate)
+    _, pending = _assign_voices_with_gender(lines, features, wav16, allow_pending=allow_pending)
+    return pending
+
+
+def detect(lines: list[dict], samples: np.ndarray, rate: int) -> list[dict]:
+    """Tag duet lyric lines in place with voice='v1' (Blue), 'v2' (Pink), or 'both' (Green)."""
+    detect_with_status(lines, samples, rate, allow_pending=True)
+    return lines

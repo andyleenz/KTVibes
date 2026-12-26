@@ -675,16 +675,17 @@ class VoiceEditApiTests(unittest.TestCase):
         self.assertEqual([ln.get('voice') for ln in body['lines']], ['v1', 'v2', None])
 
         seen = []
-        def fake_detect(lines, samples, rate):
-            seen.append([ln.get('voice') for ln in lines])
+        def fake_detect(lines, samples, rate, allow_pending=True):
+            seen.append(([ln.get('voice') for ln in lines], allow_pending))
             lines[0]['voice'] = 'v2'
             lines[1]['voice'] = 'both'
+            return False
 
         with patch.object(self.main.worker.sf, 'read', return_value=(np.zeros(16000, dtype=np.float32), 16000)), \
-             patch.object(self.main.worker.duet, 'detect', side_effect=fake_detect):
+             patch.object(self.main.worker.duet, 'detect_with_status', side_effect=fake_detect):
             detected = self.client.get('/api/songs/aaaaaaaaaaa/voices', params={'detect': 'true'})
         self.assertEqual(detected.status_code, 200)
-        self.assertEqual(seen, [[None, None, None]])  # stale voices cleared before re-detection
+        self.assertEqual(seen, [([None, None, None], False)])  # stale voices cleared & allow_pending=False
         self.assertEqual([ln.get('voice') for ln in detected.json()['lines']], ['v2', 'both', None])
         self.assertFalse(detected.json()['voices_edited'])
 

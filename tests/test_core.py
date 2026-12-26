@@ -1363,7 +1363,7 @@ class DuetDetectionTests(unittest.TestCase):
 
             with patch.object(worker.sf, "read", return_value=(np.zeros(80000, dtype=np.float32), 16000)), \
                  patch.object(worker.align, "align"), \
-                 patch.object(worker.duet, "detect", side_effect=AssertionError("should preserve edited voices")):
+                 patch.object(worker.duet, "detect_with_status", side_effect=AssertionError("should preserve edited voices")):
                 out = worker.timed_lyrics(folder, raw, folder / "vocals.opus", fresh_lines)
 
             self.assertEqual([ln.get("voice") for ln in out], ["v2", None])
@@ -1375,8 +1375,90 @@ class DuetDetectionTests(unittest.TestCase):
             other_lines = [{"t": 1.0, "text": "Different"}, {"t": 3.0, "text": "Words"}]
             with patch.object(worker.sf, "read", return_value=(np.zeros(80000, dtype=np.float32), 16000)), \
                  patch.object(worker.align, "align"), \
-                 patch.object(worker.duet, "detect") as detect_mock:
+                 patch.object(worker.duet, "detect_with_status", return_value=False) as detect_mock:
                 worker.timed_lyrics(folder, other_raw, folder / "vocals.opus", other_lines)
             detect_mock.assert_called_once()
             persisted_other = json.loads((folder / "timed.json").read_text(encoding="utf-8"))
             self.assertNotIn("voices_edited", persisted_other)
+
+    def test_classify_gender_and_palette_mapping(self):
+        from ktvibes import duet
+        # Mixed male + female (regardless of entry order, male is v1 Blue, female is v2 Pink).
+        self.assertEqual(duet._classify_cluster_gender([[0.01, 0.99, 0.0], [0.02, 0.98, 0.0]]), "male")
+        self.assertEqual(duet._classify_cluster_gender([[0.95, 0.04, 0.01], [0.92, 0.07, 0.01]]), "female")
+        self.assertEqual(duet._map_clusters_to_voices(["male", "female"]), {0: "v1", 1: "v2"})
+        self.assertEqual(duet._map_clusters_to_voices(["female", "male"]), {0: "v2", 1: "v1"})
+        # K=3 A Million Dreams: child + female + male -> child & male Blue (v1), female Pink (v2).
+        self.assertEqual(duet._classify_cluster_gender([[0.45, 0.25, 0.30], [0.30, 0.40, 0.30], [0.60, 0.35, 0.05]]), "child")
+        self.assertEqual(duet._map_clusters_to_voices(["child", "female", "male"]), {0: "v1", 1: "v2", 2: "v1"})
+        # High-tenor male (e.g. Chester in In The End: p75_male >= 0.35) -> still classified as male -> Blue + Green.
+        chester = [[0.75, 0.25, 0.0], [0.75, 0.25, 0.0], [0.55, 0.45, 0.0], [0.60, 0.40, 0.0]]
+        self.assertEqual(duet._classify_cluster_gender(chester), "male")
+        self.assertEqual(duet._map_clusters_to_voices(["male", "male"]), {0: "v1", 1: "both"})
+        # Same-gender female -> Pink + Green.
+        self.assertEqual(duet._map_clusters_to_voices(["female", "female"]), {0: "v2", 1: "both"})
+
+    def test_gender_disabled_or_downloading_does_not_block(self):
+        import numpy as np
+        from unittest.mock import patch
+        from ktvibes import duet
+        e0 = np.zeros(16, dtype=np.float32); e0[0] = 1.0
+        e1 = np.zeros(16, dtype=np.float32); e1[1] = 1.0
+        lines = [self._unit(f"L{i}", i * 2.5, i * 2.5 + 2.0) for i in range(8)]
+        features = [
+            {"index": i, "t0": i * 2.5, "t1": i * 2.5 + 2.0, "dur": 2.0, "f0": 200.0, "rms_db": -20.0, "side_mid": 0.01, "over": False, "embed": e0 if i < 4 else e1}
+            for i in range(8)
+        ]
+        wav = np.zeros(16000 * 22, dtype=np.float32)
+
+        # KTVIBES_DUET_GENDER=off -> neutral Blue + Green without downloading or loading the gender model.
+        with patch.dict("os.environ", {"KTVIBES_DUET_GENDER": "off"}), \
+             patch.object(duet, "start_gender_download", side_effect=AssertionError("should not download")), \
+             patch.object(duet, "_load_gender", side_effect=AssertionError("should not load")):
+            _, pending = duet._assign_voices_with_gender(lines, features, wav, allow_pending=True)
+        self.assertFalse(pending)
+        self.assertEqual([ln.get("voice") for ln in lines], ["v1"] * 4 + ["both"] * 4)
+
+        # Weights missing while allow_pending=True -> kick off background download & leave untagged so song plays now.
+        for ln in lines:
+            ln.pop("voice", None)
+        with patch.dict("os.environ", {"KTVIBES_DUET_GENDER": "on"}), \
+             patch.object(duet, "gender_weights_ready", return_value=False), \
+             patch.object(duet, "start_gender_download") as dl:
+            _, pending = duet._assign_voices_with_gender(lines, features, wav, allow_pending=True)
+        dl.assert_called_once()
+        self.assertTrue(pending)
+        self.assertTrue(all("voice" not in ln for ln in lines))
+
+    def test_timed_lyrics_upgrades_gender_pending_without_realigning(self):
+        import hashlib
+        import json
+        import numpy as np
+        from unittest.mock import patch
+        from ktvibes import worker
+
+        raw = "[00:01.00] First\n[00:03.00] Second\n"
+        sha = hashlib.sha256(raw.encode()).hexdigest()
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            cached_lines = [
+                {"t": 1.0, "text": "First", "units": [["First", 1.0, 2.0]]},
+                {"t": 3.0, "text": "Second", "units": [["Second", 3.0, 4.0]]},
+            ]
+            worker.save_timed(folder, f"{worker.TIMING_VERSION}:{sha}", True, cached_lines, gender_pending=True)
+
+            def fake_detect(lines, samples, rate, allow_pending=True):
+                lines[0]["voice"] = "v1"
+                lines[1]["voice"] = "both"
+                return False
+
+            with patch.object(worker.duet, "gender_enabled", return_value=True), \
+                 patch.object(worker.duet, "gender_weights_ready", return_value=True), \
+                 patch.object(worker.sf, "read", return_value=(np.zeros(80000, dtype=np.float32), 16000)), \
+                 patch.object(worker.align, "align", side_effect=AssertionError("must not re-align")), \
+                 patch.object(worker.duet, "detect_with_status", side_effect=fake_detect):
+                out = worker.timed_lyrics(folder, raw, folder / "vocals.opus", [{"t": 1.0, "text": "First"}, {"t": 3.0, "text": "Second"}])
+
+            self.assertEqual([ln.get("voice") for ln in out], ["v1", "both"])
+            persisted = json.loads((folder / "timed.json").read_text(encoding="utf-8"))
+            self.assertNotIn("gender_pending", persisted)
