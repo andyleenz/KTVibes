@@ -72,11 +72,33 @@ class APITests(unittest.TestCase):
             return record if record_id == 7 else None
         with patch.object(self.main.lyrics, 'search', search), patch.object(self.main.lyrics, 'record', fetch):
             options = self.client.get('/api/songs/aaaaaaaaaaa/lyrics', params={'q': ' simple plan perfect '}).json()
-            self.assertEqual((options[0]['id'], options[0]['difference'], options[0]['preview']), (7, -2, ['Hey dad look at me']))
+            self.assertEqual((options[0]['id'], options[0]['difference'], options[0]['preview'], options[0]['enhanced']), (7, -2, ['Hey dad look at me'], False))
             self.assertEqual(self.client.post('/api/songs/aaaaaaaaaaa/lyrics', json={'id': 8}).status_code, 404)
             self.assertEqual(self.client.post('/api/songs/aaaaaaaaaaa/lyrics', json={'id': 7}).status_code, 200)
         self.assertEqual((folder / 'lyrics.lrc').read_text(encoding='utf-8'), record['syncedLyrics'])
         self.assertEqual(json.loads((folder / 'meta.json').read_text(encoding='utf-8'))['lyrics_identity'], ['Simple Plan', 'Perfect'])
+
+    def test_lyrics_search_ranks_match_and_enhanced_timing_and_limits_to_20(self):
+        import json
+        folder = Path(self.temp.name) / 'aaaaaaaaaaa'
+        folder.mkdir()
+        (folder / 'meta.json').write_text(json.dumps({'artist': 'Artist', 'title': 'Song', 'duration': 240}), encoding='utf-8')
+        enhanced = '[00:01.00]<00:01.00>Hello <00:02.00>world<00:03.00>'
+        records = [
+            {'id': 1, 'trackName': 'Another Song', 'artistName': 'Artist', 'duration': 240, 'syncedLyrics': enhanced},
+            {'id': 2, 'trackName': 'Song', 'artistName': 'Artist', 'duration': 240, 'syncedLyrics': '[00:01.00]Hello world'},
+            {'id': 3, 'trackName': 'Song', 'artistName': 'Artist', 'duration': 250, 'syncedLyrics': enhanced},
+        ] + [
+            {'id': 10 + i, 'trackName': 'Other', 'artistName': 'Other', 'duration': 240 + i, 'syncedLyrics': '[00:01.00]Line'}
+            for i in range(25)
+        ]
+        async def search(query, duration):
+            return records
+        with patch.object(self.main.lyrics, 'search', search):
+            options = self.client.get('/api/songs/aaaaaaaaaaa/lyrics', params={'q': 'Song'}).json()
+        self.assertEqual(len(options), 20)
+        self.assertEqual([o['id'] for o in options[:3]], [3, 2, 1])
+        self.assertEqual([o['enhanced'] for o in options[:3]], [True, False, True])
 
     def test_recent_lists_played_songs_newest_first(self):
         import json

@@ -4,6 +4,7 @@ import difflib
 import functools
 import itertools
 import json
+import math
 import re
 import sys
 import unicodedata
@@ -562,12 +563,43 @@ def lrclib():
 
 async def search(query: str, duration: float) -> list[dict]:
     """Free-text LRCLIB search for the remote, when the automatic lookup found nothing or the wrong song.
-    Any synced record qualifies; the closest in length to the song comes first."""
+    Any synced record qualifies; the caller ranks and limits versions for its target."""
     async with lrclib() as client:
         response = await client.get("/api/search", params={"q": query})
         response.raise_for_status()
-    synced = [c for c in response.json() if STAMP.search(c.get("syncedLyrics") or "")]
-    return sorted(synced, key=lambda c: abs(float(c.get("duration") or 0) - duration))[:20]
+    return [c for c in response.json() if STAMP.search(c.get("syncedLyrics") or "")]
+
+def enhanced_sync(raw: str) -> bool:
+    """Only parsed, non-empty lines with usable word timing count as Enhanced LRC."""
+    for line in parse_lrc(raw):
+        if not line.get("exact") or not line["text"].strip():
+            continue
+        words = [unit for unit in line.get("units", []) if unit[0].strip()]
+        if words and all(math.isfinite(unit[1]) and math.isfinite(unit[2]) and unit[2] > unit[1] for unit in words):
+            return True
+    return False
+
+def search_rank(candidate: dict, artist: str, title: str, duration: float | None) -> tuple:
+    """Match the song first, then prefer usable word timing, line timing and closer duration."""
+    def match(value, wanted):
+        got = name_key(value or "")
+        names = [name_key(v) for v in variants(wanted or "")]
+        if got and names and got == names[0]:
+            return 0
+        if got and any(name and (got == name or (len(name) >= 4 and (name in got or got in name))) for name in names):
+            return 1
+        return 2
+    raw = candidate.get("syncedLyrics") or ""
+    quality = 0 if enhanced_sync(raw) else 1 if STAMP.search(raw) else 2
+    try:
+        seconds = float(candidate.get("duration"))
+        gap = abs(seconds - float(duration)) if seconds > 0 and duration else float("inf")
+        if not math.isfinite(gap):
+            gap = float("inf")
+    except (TypeError, ValueError):
+        gap = float("inf")
+    return (match(candidate.get("trackName"), title), match(candidate.get("artistName"), artist),
+            quality, gap, int(candidate.get("id") or 0), str(candidate.get("trackName") or "").casefold())
 
 async def record(record_id: int) -> dict | None:
     """One LRCLIB record by id, as listed by candidates() or search()."""
