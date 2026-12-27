@@ -1615,3 +1615,28 @@ class WhisperAlignTests(unittest.TestCase):
         ]
         lyrics.time_units(spill_lines, spill)
         self.assertGreaterEqual(spill_lines[1]["units"][0][1], 6.45)
+
+    def test_extend_sustained_line_ends(self):
+        import numpy as np
+        from ktvibes import whisper_align
+        hop_s = 0.02
+        rms = np.zeros(int(260.0 / hop_s), dtype=np.float32)
+        # 1) Held climax note on 'make' [244.63..244.83], sustained 0.22 RMS until 250.15, next line at 252.75.
+        rms[int(244.60 / hop_s):int(250.15 / hop_s)] = 0.22
+        # 2) Lead line followed immediately by an echo line at 39.85 -> must NOT extend into the echo.
+        rms[int(38.00 / hop_s):int(42.00 / hop_s)] = 0.22
+        # 3) Held note interrupted by a 80 ms breath at 101.20..101.28 before a later vocal burst.
+        rms[int(100.00 / hop_s):int(101.20 / hop_s)] = 0.22
+        rms[int(101.28 / hop_s):int(103.00 / hop_s)] = 0.22
+        lines = [
+            {"t": 38.0, "text": "lead line", "units": [["lead ", 38.0, 38.5], ["line", 38.5, 39.0]]},
+            {"t": 39.85, "text": "(Caught in the undertow)", "units": [["(Caught ", 39.85, 40.3], ["undertow)", 40.3, 42.0]]},
+            {"t": 100.0, "text": "breathe here", "units": [["breathe ", 100.0, 100.3], ["here", 100.3, 100.5]]},
+            {"t": 105.0, "text": ""},
+            {"t": 241.5, "text": "gonna make", "units": [["gonna ", 244.27, 244.63], ["make", 244.63, 244.83]]},
+            {"t": 252.59, "text": "final line", "units": [["final ", 252.75, 253.1], ["line", 253.1, 254.0]]},
+        ]
+        whisper_align._extend_sustained_line_ends(lines, {0, 2, 4}, rms, 0.01, duration=260.0, hop_s=hop_s)
+        self.assertGreaterEqual(lines[4]["units"][1][2], 250.0)
+        self.assertLessEqual(lines[0]["units"][1][2], 39.75)
+        self.assertLessEqual(lines[2]["units"][1][2], 101.25)

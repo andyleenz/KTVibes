@@ -421,6 +421,72 @@ def _tighten_segment_words(
     return out
 
 
+def _extend_sustained_line_ends(
+    lines: list[dict],
+    aligned: set[int],
+    rms,
+    thr: float,
+    duration: float,
+    hop_s: float = 0.02,
+) -> None:
+    """Extend a line's last sung unit across a continuous held note (e.g. belted climax endings)."""
+    import numpy as np
+    if not aligned or len(rms) == 0 or thr <= 0:
+        return
+    n_f = len(rms)
+    for li in sorted(aligned):
+        ln = lines[li]
+        us = ln.get("units")
+        if not us or lyrics.echo(ln):
+            continue
+        ui = next((k for k in range(len(us) - 1, -1, -1) if str(us[k][0]).strip()), None)
+        if ui is None:
+            continue
+        ws, we = float(us[ui][1]), float(us[ui][2])
+        ceil_t = duration
+        for nxt in range(li + 1, len(lines)):
+            if not lines[nxt].get("text"):
+                continue
+            nt = float(lines[nxt]["units"][0][1]) if lines[nxt].get("units") else float(lines[nxt]["t"])
+            ceil_t = nt - 0.12
+            break
+        max_e = min(ceil_t, we + 6.0)
+        if max_e <= we + 0.40:
+            continue
+        f_ws = max(0, min(n_f - 1, int(ws / hop_s)))
+        f_we = max(f_ws + 1, min(n_f, int(round((we + WHISPER_LEAD) / hop_s))))
+        w_seg = rms[f_ws:f_we]
+        f_p0, f_p1 = max(0, f_we - 5), min(n_f, f_we + 4)
+        ref = max(
+            float(np.percentile(w_seg, 75)) if len(w_seg) else 0.0,
+            float(np.median(rms[f_p0:f_p1])) if f_p1 > f_p0 else 0.0,
+        )
+        if ref < thr * 2.5:
+            continue
+        sus_thr = max(thr * 2.5, ref * 0.40)
+        if float(rms[max(0, f_we - 1):min(n_f, f_we + 3)].mean()) < sus_thr:
+            continue
+        f_lim = min(n_f, int(max_e / hop_s))
+        cur = f_we
+        dip = 0
+        last_good = f_we
+        while cur < f_lim:
+            val = float(rms[cur])
+            if sus_thr <= val <= ref * 2.8:
+                dip = 0
+                last_good = cur
+            else:
+                dip += 1
+                if dip >= 3:
+                    break
+            cur += 1
+        new_e = round(max(we, last_good * hop_s - WHISPER_LEAD), 2)
+        if new_e - we >= 0.45:
+            us[ui][2] = new_e
+            for k in range(ui + 1, len(us)):
+                us[k][1] = us[k][2] = new_e
+
+
 def _validate_segment(words: list[tuple[str, float, float, float]], lrc_dur: float) -> bool:
     """Reject collapsed, low-confidence, wildly stretched, or gapped Whisper segments."""
     if not words:
@@ -688,6 +754,8 @@ def align(lines: list[dict], samples, rate: int, progress=None) -> set[int]:
             else:
                 adjusted = max(prev_t, adjusted)
             lines[index]["t"] = round(adjusted, 2)
+
+        _extend_sustained_line_ends(lines, aligned, rms_20ms, rms_thr, duration)
 
         if progress:
             progress(1.0)
