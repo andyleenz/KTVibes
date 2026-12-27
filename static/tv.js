@@ -50,7 +50,7 @@ function setAmbient(on){
 }
 ambient.onended=nextAmbient;
 ambient.onerror=()=>{if(!ambientOn)return;ambientIds=ambientIds.filter(id=>id!==ambient.dataset.id);nextAmbient();};
-const send=connect('tv',render,error,()=>{restoring=true;send({action:'audio',value:enabled});if(currentKey&&finishedKey===currentKey)send({action:'ended',key:currentKey});},event=>{if(event.type==='react')cheer(event.value);else if(event.type==='dial')dial(event.digits);else if(event.type==='reserved')reserved(event.number);else if(event.type==='replaced')replaced();});
+const send=connect('tv',render,error,()=>{restoring=true;send({action:'audio',value:enabled});if(currentKey&&finishedKey===currentKey)send({action:'ended',key:currentKey});},event=>{if(event.type==='react')cheer(event.value);else if(event.type==='dial')dial(event.digits);else if(event.type==='reserved')reserved(event.number);else if(event.type==='replaced')replaced();else if(event.type==='jump')showJump(event);});
 function saved(){try{return JSON.parse(localStorage.getItem(SETTINGS))||{};}catch{return {};}}
 function remember(s){try{localStorage.setItem(SETTINGS,JSON.stringify(Object.fromEntries(SETTING_KEYS.map(k=>[k,s[k]]))));}catch{}}
 function restore(s){const mine=saved();for(const action of SETTING_KEYS){const value=mine[action];if(value!==undefined&&value!==s[action])send({action,value});}}
@@ -314,6 +314,7 @@ $('vocal').oninput=()=>sendVocal(Number($('vocal').value));
 const sendMusic=throttle(value=>send({action:'music',value}));
 $('tv-music').oninput=()=>sendMusic(Number($('tv-music').value));
 $('tv-play').onclick=()=>send({action:state?.playing?'pause':'play'});
+$('tv-jump').onclick=()=>state?.current&&send({action:'jump',key:currentKey,position:music.currentTime});
 $('tv-skip').onclick=()=>send({action:'skip',key:currentKey});
 $('tv-guide').onclick=()=>send({action:'guide',value:'cycle'});
 music.onwaiting=()=>{buffering=true;voice.pause();video.pause();};
@@ -395,6 +396,8 @@ function frame(now){
    if(state.lyric_mode==='two'&&!waiting)twoLines(index,time);
    // Karaoke count-in: lyrics stay hidden through the intro, then dots count down to the first line.
    const remaining=firstLine>=0?startOf(firstLine)-time:0;
+   const jumpLabel=classic()?'간주점프':(firstLine>=0&&remaining>0?'Skip intro':'Skip break');
+   if(jumpLabel!==lastJumpLabel){lastJumpLabel=jumpLabel;$('tv-jump').setAttribute('aria-label',jumpLabel);$('tv-jump').title=jumpLabel;}
    if(classic()&&document.body.classList.contains('intro'))$('prelude').textContent=clock(Math.max(0,remaining));
    // Title card over the intro, like a karaoke machine: it fades before the count-in dots,
    // and a song whose lyrics start almost at once skips it.
@@ -428,7 +431,19 @@ document.querySelector('.track').onclick=e=>{
  const box=e.currentTarget.getBoundingClientRect();
  send({action:'seek',position:(e.clientX-box.left)/box.width*state.current.duration});
 };
-let badgeTimer;
+let badgeTimer,lastJumpLabel='';
+function showJump(event){
+ if(classic()){
+  if(event.ok)showBadge('»',event.phase==='intro'?'전주점프':'간주점프','가사 시작 전으로 이동했어요');
+  else showBadge('!','간주점프',{singing:'노래 중에는 점프할 수 없어요',soon:'곧 가사가 시작돼요',outro:'남은 가사가 없어요',no_lyrics:'싱크 가사가 없어요'}[event.reason]||'점프할 수 없어요');
+  return;
+ }
+ if(event.ok)showBadge('»',event.phase==='intro'?'Intro':'Break',event.phase==='intro'?'Skipped intro':'Skipped break');
+ else{
+  const inIntro=firstLine>=0&&(music.currentTime+(state?.offset||0))<startOf(firstLine);
+  showBadge('!',inIntro?'Skip intro':'Skip break',{singing:'Can’t skip while singing',soon:'Lyrics are about to start',outro:'No more lyrics in this song',no_lyrics:'No synced lyrics'}[event.reason]||'Can’t skip right now');
+ }
+}
 function showGuideBadge(mode){const [icon,label]=GUIDE_BADGES[mode];showBadge(icon,'Pronunciation',label);}
 // Any adjustment from a remote flashes on screen, so the room sees what changed.
 // The meter shows where the value sits in its range; centred ones (key, timing) fill out from the middle.
@@ -509,8 +524,12 @@ function cheer(emoji){
    {duration:REDUCED.matches?600:2600+Math.random()*900,delay:i*160,easing:'cubic-bezier(.2,.7,.3,1)',fill:'both'}).onfinish=()=>node.remove();
  }
 }
-// "G" on a keyboard or remote also flips the guide.
-addEventListener('keydown',e=>{if(e.key==='g'||e.key==='G')send({action:'guide',value:'cycle'});});
+// "G" cycles the pronunciation guide; "J" jumps past an intro or instrumental break.
+addEventListener('keydown',e=>{
+ if(e.ctrlKey||e.metaKey||e.altKey||e.repeat||/^(?:INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName))return;
+ if(e.key==='g'||e.key==='G')send({action:'guide',value:'cycle'});
+ else if((e.key==='j'||e.key==='J')&&state?.current)send({action:'jump',key:currentKey,position:music.currentTime});
+});
 // One matter-of-fact status for every step (download, separation, lyrics): the guests only need to know it's coming.
 // Songs download and separate one at a time; show the one in progress so a wait never looks like a hang.
 // On an empty stage the song being prepared is the headline. During a song, preparation shows

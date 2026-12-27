@@ -20,6 +20,12 @@ const TOASTS=[
  [/^번호를 먼저/,'번호','amb',()=>['번호를 먼저 누르세요'],'Dial a number first'],
  [/^Reconnecting\. Please try again\.$/,'오류','err',()=>['Reconnecting. Please try again.'],'연결 중이에요 · 잠시 후 다시 눌러 주세요'],
  [/^No song (\d+)$/,'오류','err',n=>['No song ',lcdSpan(n)],'없는 곡번호예요 · check the 노래책'],
+ [/^Skipped intro$/,'점프','grn',()=>[el('b','전주점프')],'가사 시작 전으로 이동했어요 · Jumped to count-in'],
+ [/^Skipped break$/,'점프','grn',()=>[el('b','간주점프')],'가사 시작 전으로 이동했어요 · Jumped to count-in'],
+ [/^Can’t skip while singing$/,'간주','amb',()=>['노래 중에는 점프할 수 없어요'],'Only during intros & breaks'],
+ [/^Lyrics are about to start$/,'간주','amb',()=>['곧 가사가 시작돼요'],'Lyrics starting soon'],
+ [/^No more lyrics in this song$/,'간주','amb',()=>['남은 가사가 없어요'],'No more lyrics in this song'],
+ [/^No synced lyrics$/,'간주','amb',()=>['싱크 가사가 없어요'],'No synced lyrics'],
 ];
 function lcdSpan(n){const s=el('span',n,'lcd');s.dataset.ghost='88888';return s;}
 export function toastParts(text,kind){
@@ -29,7 +35,7 @@ export function toastParts(text,kind){
  return kind==='err'?{key:'오류',tone:'err',body:[text]}:{key:'알림',tone:'',body:[text]};
 }
 export function secondsLeft(state){return state?.room_ends?Math.max(0,state.room_ends-(state.server_time+Date.now()/1000-state.received)):null;}
-export function classicRemote({send,toast,haptic,swipeable}){
+export function classicRemote({send,toast,haptic,swipeable,jump}){
  let state=null;const ui={digits:''};
  const classic=()=>document.body.dataset.theme==='classic',tab=()=>document.body.dataset.tab;
  let saved;try{saved=localStorage.getItem(TAB_KEY);}catch{}
@@ -72,12 +78,13 @@ export function classicRemote({send,toast,haptic,swipeable}){
  }
  $('hs-reserve').onclick=()=>reserve(false);$('hs-first').onclick=()=>reserve(true);
  $('hs-play').onclick=()=>{haptic(8);send({action:state?.playing?'pause':'play'});};
+ $('hs-jump').onclick=()=>jump();
  $('hs-skip').onclick=()=>{haptic(12);send({action:'skip',key:state?.current?.key??null});};
  $('hs-guide').onclick=()=>{haptic(6);send({action:'guide',value:'cycle'});};
  for(const b of document.querySelectorAll('[data-mix]'))b.onclick=()=>{const action=b.dataset.mix,value=Math.round(Math.max(0,Math.min(1,(state?.[action]??0)+Number(b.dataset.step)))*10)/10;haptic(6);send({action,value});};
  const meter=(node,value)=>node.replaceChildren(...Array.from({length:5},(_,i)=>el('i',undefined,i<Math.round((value??0)*5)?'on':'')));
  // The 가이드 key shows the guide it has cycled to, as the Settings switch labels it.
- function showHandset(){if(!state)return;const c=!!state.current;$('hs-play').disabled=$('hs-skip').disabled=!c;$('hs-play').classList.toggle('paused',!state.playing);$('hs-play').querySelector('span').textContent=state.playing?'일시정지':'재생';
+ function showHandset(){if(!state)return;const c=!!state.current;$('hs-play').disabled=$('hs-jump').disabled=$('hs-skip').disabled=!c;$('hs-play').classList.toggle('paused',!state.playing);$('hs-play').querySelector('span').textContent=state.playing?'일시정지':'재생';
   const [badge,label]=GUIDE_BADGES[state.guide]||GUIDE_BADGES.latin;$('hs-guide').querySelector('b').textContent=badge;$('hs-guide').setAttribute('aria-label',`Pronunciation guide: ${label}. Press for the next one.`);meter($('hs-music'),state.music);meter($('hs-vocal'),state.vocal);}
  // The songbook: 신곡, the existing Recent list (최근), then every song A–Z by its title's first sound.
  let songs=[];

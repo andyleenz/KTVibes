@@ -94,6 +94,7 @@ export function lyricsState(next){
 
 $('lv-close').onclick=()=>closeLyrics();
 $('lv-play').onclick=()=>$('hero-play').click();
+$('lv-jump').onclick=()=>$('jump').click();
 $('lv-skip').onclick=()=>$('skip').click();
 $('lv-settings').onclick=()=>$('open-controls').click();
 addEventListener('popstate',()=>{if(!history.state?.lyrics)closeLyrics(true);});

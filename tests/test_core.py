@@ -148,6 +148,63 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
         await state.control({'action': 'key', 'value': -9})
         self.assertEqual(state.key, -6)
 
+    async def test_jump_skips_intro_and_instrumental_break(self):
+        from ktvibes.queue import find_jump
+        state = State()
+        lyrics = [
+            {'t': 20.0, 'start': 20.0, 'text': 'Verse one', 'units': [['Verse one', 20.0, 26.0]]},
+            {'t': 28.0, 'start': 28.0, 'text': 'Line two', 'units': [['Line two', 28.0, 32.0]]},
+            {'t': 31.0, 'start': 31.0, 'text': '(echo)', 'over': 1, 'units': [['(echo)', 31.0, 35.0]]},
+            {'t': 40.0, 'text': ''},  # empty break marker must not split the solo
+            {'t': 55.0, 'start': 55.0, 'text': 'Verse two', 'units': [['Verse two', 55.0, 62.0]]},
+        ]
+        song = await state.add('abcdefghijk', 'A', 'Jump Song')
+        song.update(status='ready', duration=120.0, lyrics=lyrics)
+        state.promote()
+        state.transition_until = 0.0
+        state.position = 2.0
+
+        # Snapshot exposes first_lyric even when full lyrics are omitted.
+        brief = state.snapshot(lyrics=False)
+        self.assertEqual(brief['current']['first_lyric'], 20.0)
+        self.assertNotIn('lyrics', brief['current'])
+
+        # Intro jump lands at first_lyric - 3.5 = 16.5.
+        await state.control({'action': 'jump', 'key': song['key'], 'position': 2.0})
+        self.assertEqual((state.position, state.seek_id), (16.5, 1))
+
+        # Stale song key is ignored without changing position or seek_id.
+        await state.control({'action': 'jump', 'key': 'old-key', 'position': 36.0})
+        self.assertEqual((state.position, state.seek_id), (16.5, 1))
+
+        # Mid-line singing and short <= 5s breath block jumping and leave state untouched.
+        state.position = 23.0
+        rev = state.revision
+        await state.control({'action': 'jump', 'key': song['key'], 'position': 23.0})
+        self.assertEqual((state.position, state.seek_id, state.revision), (23.0, 1, rev))
+        self.assertEqual(find_jump(song, 26.5), {'ok': False, 'reason': 'singing'})
+
+        # While overlapping backing vocal is still singing, jumping stays blocked.
+        self.assertEqual(find_jump(song, 33.5), {'ok': False, 'reason': 'singing'})
+
+        # After backing vocal ends (35.0), empty break marker at 40.0 is ignored and jump lands at 51.5.
+        self.assertEqual(find_jump(song, 36.0), {'ok': True, 'phase': 'break', 'position': 51.5})
+        state.position = 36.0
+        await state.control({'action': 'jump', 'key': song['key'], 'position': 36.0})
+        self.assertEqual((state.position, state.seek_id), (51.5, 2))
+
+        # Too little time left (< 7.0s) or waiting during breather returns reason="soon".
+        self.assertEqual(find_jump(song, 13.5), {'ok': False, 'reason': 'soon'})
+        self.assertEqual(find_jump(song, 48.5), {'ok': False, 'reason': 'soon'})
+        self.assertEqual(find_jump(song, 2.0, waiting=True), {'ok': False, 'reason': 'soon'})
+
+        # Offset shifts target audio position accurately: 55.0 - 3.5 - 2.0 = 49.5.
+        self.assertEqual(find_jump(song, 36.0, offset=2.0), {'ok': True, 'phase': 'break', 'position': 49.5})
+
+        # Outro after final line ends, and song without synced lyrics.
+        self.assertEqual(find_jump(song, 63.0), {'ok': False, 'reason': 'outro'})
+        self.assertEqual(find_jump({**song, 'lyrics': []}, 2.0), {'ok': False, 'reason': 'no_lyrics'})
+
     async def test_display_settings_take_known_values_or_cycle(self):
         state = State()
         await state.control({'action': 'video_mode', 'value': 'blur'})

@@ -16,8 +16,16 @@ function toast(text,action,kind){
  if(action){$('toast-action').textContent=action.label;$('toast-action').onclick=()=>{$('toast').classList.remove('on');action.run();};}
  $('toast').classList.add('on');clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').classList.remove('on'),action?6000:2600);
 }
+const JUMP_MESSAGES={
+ intro:'Skipped intro',
+ break:'Skipped break',
+ singing:'Can’t skip while singing',
+ soon:'Lyrics are about to start',
+ outro:'No more lyrics in this song',
+ no_lyrics:'No synced lyrics',
+};
 let previousReport;
-const send=connect('remote',render,message=>toast(message,undefined,'err'),()=>{previousReport=null;});
+const send=connect('remote',render,message=>toast(message,undefined,'err'),()=>{previousReport=null;},event=>{if(event.type==='jump'){const text=JUMP_MESSAGES[event.ok?event.phase:event.reason];if(text)toast(text);}});
 function render(next){
  const before=state;syncPosition(next,previousReport);state=previousReport=next;
  // The header pill reports the TV, since that decides whether anything can play; banners under it say what to do.
@@ -55,13 +63,17 @@ function showHero(on,first){
  if(!on)animation.onfinish=()=>{if(!heroShown)hero.hidden=true;};
 }
 // Estimate the TV position between its two-second progress reports.
-let scrubbing=false;
+let scrubbing=false,lastJumpText='',lastJumpLabel='';
 function showPosition(){
  if(!state)return;
  const position=livePosition(state),fraction=state.current?.duration?position/state.current.duration:0;
  for(const id of ['hero-bar','dock-bar'])$(id).style.setProperty('--p',fraction);
  $('hero-position').textContent=clock(position);$('hero-bar').setAttribute('aria-valuetext',clock(position));
  if(!scrubbing){$('scrub').value=position;$('position').textContent=clock(position);syncRanges();}
+ const c=state.current,inIntro=!c||(c.first_lyric!=null&&position+(state.offset||0)<c.first_lyric);
+ const text=inIntro?'Skip intro':'Skip break',label=isClassic()?'간주점프':text;
+ if(text!==lastJumpText){lastJumpText=text;$('jump-label').textContent=text;}
+ if(label!==lastJumpLabel){lastJumpLabel=label;$('jump').setAttribute('aria-label',label);$('lv-jump').setAttribute('aria-label',label);$('lv-jump').title=label;}
 }
 setInterval(showPosition,500);
 $('hero-bar').onclick=e=>{if(!state?.current)return;const box=e.currentTarget.getBoundingClientRect();send({action:'seek',position:Math.max(0,Math.min(1,(e.clientX-box.left)/box.width))*state.current.duration});};
@@ -69,7 +81,9 @@ $('hero-bar').onkeydown=e=>{const step={ArrowLeft:-5,ArrowRight:5}[e.key];if(ste
 $('scrub').oninput=()=>{scrubbing=true;$('position').textContent=clock(Number($('scrub').value));};
 $('scrub').onchange=()=>{scrubbing=false;send({action:'seek',position:Number($('scrub').value)});};
 const playPause=()=>{haptic(8);send({action:state?.playing?'pause':'play'});};
+const jump=()=>{if(!state?.current)return;haptic(10);send({action:'jump',key:state.current.key,position:livePosition(state)});};
 $('hero-play').onclick=$('dock-play').onclick=playPause;
+$('jump').onclick=jump;
 $('skip').onclick=()=>{haptic(12);send({action:'skip',key:state?.current?.key??null});};
 $('tv-retry').onclick=()=>location.reload();
 // The dock hides while the card is on screen; when the card leaves, the dock rises and its art drops in.
@@ -98,7 +112,7 @@ for(const button of document.querySelectorAll('.react'))button.onclick=()=>{
 };
 // Controls sheet: mix, key, speed, TV display and lyric fixes.
 function showControls(before){
- for(const id of ['skip','earlier','later','lyric-version','scrub','key-down','key-up'])$(id).disabled=!state.current;
+ for(const id of ['skip','jump','lv-jump','earlier','later','lyric-version','scrub','key-down','key-up'])$(id).disabled=!state.current;
  $('scrub').max=state.current?.duration||1;
  for(const [id,value] of [['vocal',state.vocal],['music',state.music],['speed',state.speed],['lyric-scale',state.lyric_scale]]){
   if(document.activeElement!==$(id)&&!gliding)$(id).value=value;$(`${id}-value`).textContent=`${Math.round(value*100)}%`;
@@ -778,5 +792,5 @@ function showResults(){
 $('more').onclick=()=>{search.page++;loadPage();};
 // Keep the page's end clear of the dock, whatever its height.
 new ResizeObserver(()=>document.body.style.setProperty('--dock',`${$('dock').offsetHeight}px`)).observe($('dock'));
-classicUi=classicRemote({send,toast,haptic,swipeable});if(state)classicUi.render(state);
+classicUi=classicRemote({send,toast,haptic,swipeable,jump});if(state)classicUi.render(state);
 $('open-lyrics').onclick=()=>openLyrics(send);

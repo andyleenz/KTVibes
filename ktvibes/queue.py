@@ -24,6 +24,66 @@ SAVE_EVERY = 10  # seconds between queue.json writes for position reports alone
 BREATHER = 4  # seconds between one song ending and the next starting
 SCORE_HOLD = 5  # Classic: the score shows this long when a song is sung to the end, before the 예약곡 board
 ROOM_MINUTES = 30  # a Classic room starts with this much singing time
+JUMP_GAP = 5.0  # matches GAP in static/tv.js: silence between lines required for an instrumental break
+JUMP_LEAD = 3.5  # seconds before target lyric's start (COUNT_IN + 0.5 in static/tv.js, where counting dots begin)
+JUMP_MIN_SKIP = 3.5  # minimum forward audio skip (requires >= 7.0s left before upcoming lyrics)
+
+def first_lyric_time(item: dict | None) -> float | None:
+    """Start time (in lyric clock seconds) of the first sung line, or None if unavailable."""
+    for line in (item or {}).get("lyrics") or ():
+        if line.get("text"):
+            units = line.get("units")
+            return float(line.get("start", units[0][1] if units else line["t"]))
+    return None
+
+def find_jump(current: dict | None, position: float, offset: float = 0.0, *, waiting: bool = False) -> dict:
+    """Compute a karaoke intro/interlude jump target (간주점프), landing where counting dots start."""
+    if not current:
+        return {"ok": False, "reason": "idle"}
+    if waiting:
+        return {"ok": False, "reason": "soon"}
+    sung = [line for line in (current.get("lyrics") or ()) if line.get("text")]
+    if not sung:
+        return {"ok": False, "reason": "no_lyrics"}
+    starts = []
+    ends = []
+    for i, line in enumerate(sung):
+        units = line.get("units")
+        start_i = float(line.get("start", units[0][1] if units else line["t"]))
+        if units:
+            end_i = float(units[-1][2])
+        else:
+            next_t = float(sung[i + 1].get("start", sung[i + 1]["t"])) if i + 1 < len(sung) else start_i + 4.0
+            end_i = min(next_t, start_i + 4.0)
+        starts.append(start_i)
+        ends.append(end_i)
+    lyric_time = position + offset
+    if lyric_time < starts[0]:
+        phase = "intro"
+        target_start = starts[0]
+    else:
+        idx = 0
+        for i, start_i in enumerate(starts):
+            if start_i <= lyric_time:
+                idx = i
+            else:
+                break
+        sung_end = max(ends[k] for k in range(idx + 1))
+        finished = lyric_time >= sung_end - 0.2
+        if idx == len(sung) - 1:
+            return {"ok": False, "reason": "outro" if finished else "singing"}
+        next_start = starts[idx + 1]
+        if not finished or next_start - sung_end <= JUMP_GAP:
+            return {"ok": False, "reason": "singing"}
+        phase = "break"
+        target_start = next_start
+    remaining = target_start - lyric_time
+    duration = float(current.get("duration") or 0)
+    raw_target = max(0.0, round(target_start - JUMP_LEAD - offset, 2))
+    target_pos = min(raw_target, duration) if duration > 0 else raw_target
+    if remaining < JUMP_LEAD + JUMP_MIN_SKIP or target_pos - position < JUMP_MIN_SKIP:
+        return {"ok": False, "reason": "soon"}
+    return {"ok": True, "phase": phase, "position": target_pos}
 
 def number(value) -> float:
     """Control values arrive as JSON; reject text and NaN/inf before clamping."""
@@ -79,7 +139,10 @@ class State:
     def snapshot(self, lyrics=True):
         """Lyrics are large and only the TV draws them, so broadcasts leave them out (see broadcast)."""
         brief = lambda item: item if lyrics or item is None else {k: v for k, v in item.items() if k != "lyrics"}
-        return {"current": brief(self.current), "upcoming": [brief(i) for i in self.upcoming], "playing": self.playing,
+        current = brief(self.current)
+        if current is not None:
+            current = {**current, "first_lyric": first_lyric_time(self.current)}
+        return {"current": current, "upcoming": [brief(i) for i in self.upcoming], "playing": self.playing,
                 "offset": self.offset, "vocal": self.vocal, "music": self.music, "guide": self.guide, "guides": self.guides(), "lyric_scale": self.lyric_scale, "video_mode": self.video_mode, "video_download": self.video_download, "lyric_mode": self.lyric_mode, "theme": self.theme, "room_ends": self.room_ends, "time_up": self.time_up(), "speed": self.speed, "key": self.key, "seek_id": self.seek_id, "position": self.position,
                 "transition_until": self.transition_until, "server_time": time.time(),
                 "player_connected": self.player is not None, "player_audio": self.player is not None and self.audio,
@@ -273,8 +336,42 @@ class State:
         if action in ("ended", "progress"):
             if sender is not self.player or not self.current or message.get("key") != self.current["key"]:
                 return
-        if action == "skip" and "key" in message and message["key"] != (self.current and self.current["key"]):
+        if action in ("skip", "jump") and "key" in message and message["key"] != (self.current and self.current["key"]):
             return  # two phones skipped the same song: the second must not skip the next one
+        if action == "jump":
+            if not self.current:
+                return
+            duration = float(self.current.get("duration") or 0)
+            pos = float(self.position)
+            if "position" in message:
+                reported = number(message["position"])
+                reported = max(0.0, min(reported, duration)) if duration > 0 else max(0.0, reported)
+                if sender is self.player:
+                    pos = reported
+                elif self.playing and self.audio and time.time() >= self.transition_until:
+                    pos = max(pos, min(reported, pos + 3.5 * self.speed))
+            result = find_jump(self.current, pos, self.offset, waiting=time.time() < self.transition_until)
+            event = {"type": "jump", **{k: v for k, v in result.items() if k != "position"}}
+            targets = []
+            if sender is not None and sender in self.clients:
+                targets.append(sender)
+            if self.player is not None and self.player not in targets:
+                targets.append(self.player)
+            for ws, role in list(self.clients.items()):
+                if role == "tv" and ws not in targets:
+                    targets.append(ws)
+            if not result["ok"]:
+                for ws in targets:
+                    await self.send(ws, event)
+                return
+            self.position = result["position"]
+            self.seek_id += 1
+            self.promote()
+            self.wake.set()
+            await self.broadcast()
+            for ws in targets:
+                await self.send(ws, event)
+            return
         if action == "react":
             # A cheer goes straight to the TV and changes nothing, so there is nothing to save or broadcast.
             if message.get("value") not in REACTIONS:
