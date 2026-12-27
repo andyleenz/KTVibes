@@ -107,7 +107,7 @@ function render(next){
  if(!state.playing){music.pause();voice.pause();video.pause();}
 }
 // Lyrics for the song on stage; a remote can swap in another version mid-song (lyrics_rev).
-let lyricsRev=0,songLyrics=[],splitDone=false,slots=[],wipes=[],counting=null,still=false;  // counting: the line showing count-in dots; still: place the next lines without animating (after a resize)
+let lyricsRev=0,songLyrics=[],splitDone=false,slots=[],wipes=[],counting=null,readyLine=null,still=false;  // counting: the line showing count-in dots; still: place the next lines without animating (after a resize)
 const showVideo=()=>!!state?.current?.video&&state.video_mode!=='hide';
 // Place the lyrics from scratch (new song or lyrics, layout, size, guide or window change).
 function relayout(){shownPair='';lyricsPositioned=false;splitDone=false;if(lyrics!==songLyrics){activeLine=-1;placeLyrics(songLyrics);}}
@@ -265,7 +265,7 @@ function dial(digits){
 }
 function reserved(){$('cb-dial').hidden=true;showAttractDial('');}
 function placeLyrics(list){
- lyrics=list;firstLine=lyrics.findIndex(line=>line.text);$('lyrics').replaceChildren();
+ lyrics=list;firstLine=lyrics.findIndex(line=>line.text);counting=null;readyLine=null;$('lyrics').replaceChildren();
  slots=[];wipes=[];let slot=0;lyrics.forEach((line,i)=>{if(breakAfter(i-1))slot=0;slots[i]=slot;slot^=1;});
  const readings=(latin,hangul,jyutping,kana)=>{const rt=el('rt');rt.append(el('span',latin||'','latin'),el('span',jyutping||'','jyutping'),el('span',hangul||'','hangul'),el('span',kana||'','kana'));return rt;};
  lyrics.forEach((line,i)=>{
@@ -408,6 +408,12 @@ function frame(now){
    if(counting&&counting!==dotted)counting.dataset.dots='';
    if(dotted&&dotted.dataset.dots!==dots)dotted.dataset.dots=dots;
    counting=dotted;
+   const nextIdx=index<0?firstLine:index+1,nextFirst=lines[nextIdx]?.units?.[0]?.[1]??startOf(nextIdx);
+   const prevBusy=index>=0&&!breakAfter(index)&&lines[nextIdx]?.over==null&&time<endOf(index)-0.6;
+   const nextReady=!waiting&&nextIdx>=0&&nextIdx<lines.length&&!prevBusy&&nextFirst-time<=1.5&&time<startOf(nextIdx)?$('lyrics').children[nextIdx]:null;
+   if(readyLine&&readyLine!==nextReady)readyLine.classList.remove('ready');
+   if(nextReady&&!nextReady.classList.contains('ready'))nextReady.classList.add('ready');
+   readyLine=nextReady;
    // KTV wipe: each character/word fills left to right over its sung interval.
    for(const n of echoing?[leadLine,index]:[index]){
     const units=lines[n]?.units,wipe=wipes[n],fill=(from,to)=>Math.max(0,Math.min(1,(time-from)/Math.max(.05,to-from)));
