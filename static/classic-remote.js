@@ -29,7 +29,7 @@ export function toastParts(text,kind){
  return kind==='err'?{key:'오류',tone:'err',body:[text]}:{key:'알림',tone:'',body:[text]};
 }
 export function secondsLeft(state){return state?.room_ends?Math.max(0,state.room_ends-(state.server_time+Date.now()/1000-state.received)):null;}
-export function classicRemote({send,toast,haptic,swipeable}){
+export function classicRemote({send,toast,haptic,swipeable,onBook}){
  let state=null;const ui={digits:''};
  const classic=()=>document.body.dataset.theme==='classic',tab=()=>document.body.dataset.tab;
  let saved;try{saved=localStorage.getItem(TAB_KEY);}catch{}
@@ -85,7 +85,8 @@ export function classicRemote({send,toast,haptic,swipeable}){
  function initial(title){const t=title.trim(),c=t.codePointAt(0)??0;if(c>=0xAC00&&c<=0xD7A3)return INITIALS[Math.floor((c-0xAC00)/588)];const ch=(t[0]??'').toUpperCase();return /[A-Z]/.test(ch)?ch:'#';}
  const group=title=>{const i=initial(title);return i==='#'?'etc':/[A-Z]/.test(i)?'en':'ko';};
  function bookRow(song){
-  const b=el('button',undefined,'result book-row'),t=el('span',song.title,'t');t.append(el('span',song.artist,'a'));
+  const b=el('button',undefined,'result book-row'),t=el('span',song.title,'t'),sung=el('span',undefined,'tag sung-tag');sung.hidden=true;t.append(el('span',song.artist,'a'),sung);
+  b.dataset.id=song.id;b.song=song;
   b.dataset.find=`${song.number} ${song.title} ${song.artist}`.toLowerCase();b.dataset.initial=initial(song.title);
   b.append(el('b',String(song.number),'n'),t,el('span',clock(song.duration),'d'));
   b.onclick=()=>{if(b.dataset.dragged){delete b.dataset.dragged;return;}if(b.parentElement?.classList.contains('open'))return;haptic([10,40,10]);send({action:'reserve',number:song.number});toast(`${song.number} 예약 · ${song.title}`);};
@@ -98,7 +99,7 @@ export function classicRemote({send,toast,haptic,swipeable}){
   const sorted=[...songs].sort((a,b)=>a.title.localeCompare(b.title,'ko'));
   $('book-all').replaceChildren(...[['ko','가나다','KOREAN A–Z'],['en','ABC','ENGLISH A–Z'],['etc','기타','OTHER']].map(([key,title,en])=>{const rows=sorted.filter(s=>group(s.title)===key);return rows.length?section(title,en,rows.map(bookRow)):null;}).filter(Boolean));
   if(!songs.length)$('book-all').append(emptyNote('0곡','노래책이 비어 있어요','Songs join the book with a number once they have been downloaded. Search above to add one.'));
-  showIndex();filterBook();
+  showIndex();filterBook();onBook?.();
  }
  // Binder tabs down the right edge jump to a section or a first letter; 최근 joins when the recent rows arrive, which may be after the book.
  new MutationObserver(showIndex).observe($('recent'),{childList:true});

@@ -175,6 +175,7 @@ body[data-theme=classic][data-tab=book] #more{width:calc(100% + 32px);margin:0 -
 body[data-theme=classic][data-tab=book] #results:not(:empty)::before{margin:0}
 body[data-theme=classic][data-tab=book] #results .result{padding-right:40px}
 body[data-theme=classic][data-tab=book] #results .result .tag{background:#14954a;color:#fff}
+body[data-theme=classic] .result .sung-tag{display:inline-block;margin-left:6px;padding:1px 6px;border-radius:5px;background:#c26a00;color:#fff;font:700 10.5px 'IBM Plex Sans KR',sans-serif;letter-spacing:0;vertical-align:1px}
 body[data-theme=classic][data-tab=book] .searchbar{margin:14px 0 10px}
 body[data-theme=classic][data-tab=book] .empty{justify-items:start;margin:0;padding:18px 16px;border:0;border-bottom:1px solid #d9cfb4;border-radius:0;background:none;box-shadow:none;color:#6b6556;text-align:left}
 /* Autocomplete on paper (mockup P5): a white drop under a yellow-ringed search, typed part grey, completion bold. */

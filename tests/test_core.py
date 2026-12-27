@@ -27,6 +27,12 @@ class LyricsTests(unittest.TestCase):
         self.assertEqual(parse_title('Adele - Hello', 'AdeleVEVO'), {'artist': 'Adele', 'title': 'Hello'})
         self.assertEqual(parse_title('Simple Plan - Perfect // Lyrics'), {'artist': 'Simple Plan', 'title': 'Perfect'})
         self.assertEqual(parse_title('Simple Plan - Perfect (Lyrics) 🎵'), {'artist': 'Simple Plan', 'title': 'Perfect'})
+        self.assertEqual(parse_title('BIGBANG - 거짓말(LIE) M/V'), {'artist': 'BIGBANG', 'title': '거짓말(LIE)'})
+        self.assertEqual(parse_title('周杰倫 - 晴天 (Official M/V)'), {'artist': '周杰倫', 'title': '晴天'})
+        self.assertEqual(parse_title('빅뱅 - 거짓말 [가사]'), {'artist': '빅뱅', 'title': '거짓말'})
+        self.assertEqual(parse_title('BIGBANG - LIES (Color Coded Lyrics Eng/Rom/Han)'), {'artist': 'BIGBANG', 'title': 'LIES'})
+        self.assertEqual(parse_title('BIGBANG - 거짓말 가사'), {'artist': 'BIGBANG', 'title': '거짓말'})
+        self.assertEqual(parse_title('周杰倫 - 晴天 (動態歌詞)'), {'artist': '周杰倫', 'title': '晴天'})
 
 class YouTubeErrorTests(unittest.TestCase):
     def test_bot_check_is_explained(self):
@@ -199,6 +205,59 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(again.current['title'], '晴天')
             self.assertEqual(again.position, 42.5)
             self.assertIn('zzzzzzzzzzz', again.played)
+
+    async def test_session_played_follows_six_hour_idle_gap(self):
+        from ktvibes.queue import SESSION_GAP
+        state = State()
+        now = 1_700_000_000.0
+        # Overnight continuity: plays at -8h, -4h, -1h are each <= 6h apart, so all stay active.
+        state.played = {
+            'aaaaaaaaaaa': now - 8 * 3600,
+            'bbbbbbbbbbb': now - 4 * 3600,
+            'ccccccccccc': now - 1 * 3600,
+        }
+        state.played_meta = {
+            'aaaaaaaaaaa': {'artist': 'BIGBANG', 'title': '거짓말(LIES)'},
+            'bbbbbbbbbbb': {'artist': 'IU', 'title': '좋은 날'},
+            'ccccccccccc': {'artist': 'Oasis', 'title': 'Live Forever'},
+        }
+        self.assertEqual([e['id'] for e in state.session_sung(now)], ['ccccccccccc', 'bbbbbbbbbbb', 'aaaaaaaaaaa'])
+        # A > 6h quiet gap cuts off earlier plays while keeping them in state.played for Recent.
+        state.played['ddddddddddd'] = now - 14 * 3600
+        state.played['aaaaaaaaaaa'] = now - 5 * 3600
+        self.assertEqual(list(state.session_played(now)), ['ccccccccccc', 'bbbbbbbbbbb', 'aaaaaaaaaaa'])
+        self.assertIn('ddddddddddd', state.played)
+        # Full session expiry once the newest play is older than SESSION_GAP.
+        self.assertEqual(state.session_sung(now - 1 * 3600 + SESSION_GAP + 1), [])
+
+    async def test_session_sung_survives_restart_with_meta_source_title(self):
+        with tempfile.TemporaryDirectory() as folder:
+            cache = Path(folder)
+            song_dir = cache / 'abcdefghijk'
+            song_dir.mkdir()
+            (song_dir / 'meta.json').write_text(json.dumps({
+                'artist': 'BIGBANG',
+                'title': '거짓말(LIES)',
+                'source_title': 'BIGBANG - 거짓말(LIES) M/V',
+            }), encoding='utf-8')
+            path = cache / 'queue.json'
+            state = State()
+            state.restore(path)
+            item = await state.add('abcdefghijk', 'BIGBANG', '거짓말(LIES)')
+            item['status'] = 'ready'
+            state.promote()
+            played_at = time.time() - 2 * 3600
+            state.played['abcdefghijk'] = played_at
+            state.save()
+            again = State()
+            again.restore(path)
+            sung = again.snapshot()['sung']
+            self.assertEqual(len(sung), 1)
+            self.assertEqual(sung[0]['id'], 'abcdefghijk')
+            self.assertEqual(sung[0]['artist'], 'BIGBANG')
+            self.assertEqual(sung[0]['title'], '거짓말(LIES)')
+            self.assertEqual(sung[0]['raw'], 'BIGBANG - 거짓말(LIES) M/V')
+            self.assertAlmostEqual(sung[0]['at'], played_at, delta=0.01)
 
     async def test_order_waits_for_first_and_skips_error(self):
         state = State()

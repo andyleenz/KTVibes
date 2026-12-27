@@ -18,6 +18,7 @@ def following(options, current):
 GUIDES = ("off", *GUIDE_SLOTS)
 REACTIONS = ("👏", "🔥", "🎉", "❤️")  # cheers a remote can float up on the TV
 HISTORY = 200  # remembered plays, for the remote's "Recent" list
+SESSION_GAP = 6 * 3600  # quiet gap (seconds) that ends a singing session for "Sung" marks
 QUEUE_LIMIT = 100  # songs waiting at once
 UNDO_SECONDS = 15  # how long a removal can be taken back
 SAVE_EVERY = 10  # seconds between queue.json writes for position reports alone
@@ -60,6 +61,8 @@ class State:
         self.broadcast_lock = asyncio.Lock()
         self.path = None  # queue.json; set by restore() so the queue survives restarts
         self.played = {}  # video id -> unix time the song last went on stage
+        self.played_meta = {}  # video id -> {"artist", "title"} fallback when no meta.json is on disk
+        self._meta_cache = {}  # video id -> (mtime_ns, meta dict) to avoid re-reading on progress broadcasts
         self.audio = False  # the TV has enabled sound, so playback can actually start
         self.undo = None  # the last removal, for the remote's Undo toast
         self.saved_at = 0.0
@@ -76,12 +79,61 @@ class State:
     def time_up(self):
         return self.room_ends is not None and time.time() >= self.room_ends
 
+    def session_played(self, now: float | None = None) -> dict[str, float]:
+        """Plays in the active singing session (consecutive gaps <= SESSION_GAP from `now`), newest first."""
+        prev = time.time() if now is None else now
+        active = {}
+        for video_id, when in sorted(self.played.items(), key=lambda p: p[1] if isinstance(p[1], (int, float)) else -math.inf, reverse=True):
+            if not isinstance(when, (int, float)) or not math.isfinite(when):
+                continue
+            when = float(when)
+            if prev - when > SESSION_GAP:
+                break
+            active[video_id] = when
+            prev = min(prev, when)
+        return active
+
+    def _song_meta(self, video_id: str) -> dict:
+        meta = {}
+        if self.path is not None:
+            meta_path = self.path.parent / video_id / "meta.json"
+            try:
+                mtime_ns = meta_path.stat().st_mtime_ns
+            except OSError:
+                self._meta_cache.pop(video_id, None)
+            else:
+                cached = self._meta_cache.get(video_id)
+                if cached and cached[0] == mtime_ns:
+                    meta = cached[1]
+                else:
+                    loaded = songbook.read(meta_path)
+                    meta = loaded if isinstance(loaded, dict) else {}
+                    self._meta_cache[video_id] = (mtime_ns, meta)
+        fallback = self.current if self.current and self.current["id"] == video_id else self.played_meta.get(video_id, {})
+        artist = meta.get("artist") or fallback.get("artist") or ""
+        title = meta.get("title") or fallback.get("title") or ""
+        result = {"artist": artist, "title": title}
+        if meta.get("source_title"):
+            result["source_title"] = meta["source_title"]
+        return result
+
+    def session_sung(self, now: float | None = None) -> list[dict]:
+        """Active-session plays with metadata so remotes can flag exact and near-identical songs."""
+        out = []
+        for video_id, when in self.session_played(now).items():
+            meta = self._song_meta(video_id)
+            entry = {"id": video_id, "at": when, "artist": meta["artist"], "title": meta["title"]}
+            if meta.get("source_title"):
+                entry["raw"] = meta["source_title"]
+            out.append(entry)
+        return out
+
     def snapshot(self, lyrics=True):
         """Lyrics are large and only the TV draws them, so broadcasts leave them out (see broadcast)."""
         brief = lambda item: item if lyrics or item is None else {k: v for k, v in item.items() if k != "lyrics"}
         return {"current": brief(self.current), "upcoming": [brief(i) for i in self.upcoming], "playing": self.playing,
                 "offset": self.offset, "vocal": self.vocal, "music": self.music, "guide": self.guide, "guides": self.guides(), "lyric_scale": self.lyric_scale, "video_mode": self.video_mode, "video_download": self.video_download, "lyric_mode": self.lyric_mode, "theme": self.theme, "room_ends": self.room_ends, "time_up": self.time_up(), "speed": self.speed, "key": self.key, "seek_id": self.seek_id, "position": self.position,
-                "transition_until": self.transition_until, "server_time": time.time(),
+                "transition_until": self.transition_until, "server_time": time.time(), "sung": self.session_sung(),
                 "player_connected": self.player is not None, "player_audio": self.player is not None and self.audio,
                 "revision": self.revision, "build": self.build}
 
@@ -181,8 +233,10 @@ class State:
                 self.playing = True  # a paused song that was skipped must not leave the next song paused at 0:00
                 self.position = candidate.pop("resume", 0)
                 self.played[candidate["id"]] = time.time()
+                self.played_meta[candidate["id"]] = {"artist": candidate["artist"], "title": candidate["title"]}
                 if len(self.played) > HISTORY:
                     self.played = dict(sorted(self.played.items(), key=lambda p: p[1])[-HISTORY:])
+                    self.played_meta = {k: v for k, v in self.played_meta.items() if k in self.played}
                 self.offset = candidate.get("offset", 0)
                 # Cantopop reads in jyutping, Mandarin in pinyin: follow the song when on either.
                 # A guide the new song has nothing for (kana on a Korean song) goes back to romanization;

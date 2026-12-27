@@ -129,6 +129,26 @@ class APITests(unittest.TestCase):
         self.assertEqual(self.client.delete('/api/songs/aaaaaaaaaaa').status_code, 404)
         self.assertEqual(self.client.delete('/api/songs/..%2F..%2Fetc').status_code, 404)
 
+    def test_state_reports_active_session_sung_and_delete_clears_it(self):
+        import json
+        import time
+        cache = Path(self.temp.name)
+        folder = cache / 'aaaaaaaaaaa'
+        folder.mkdir()
+        (folder / 'meta.json').write_text(json.dumps({
+            'artist': 'BIGBANG', 'title': '거짓말(LIES)', 'source_title': 'BIGBANG - 거짓말(LIES) M/V'
+        }), encoding='utf-8')
+        self.main.state.path = cache / 'queue.json'
+        self.main.state.played = {'aaaaaaaaaaa': time.time() - 3600, 'old00000000': time.time() - 9 * 3600}
+        self.main.state.played_meta = {'aaaaaaaaaaa': {'artist': 'BIGBANG', 'title': '거짓말(LIES)'}}
+        sung = self.client.get('/api/state').json()['sung']
+        self.assertEqual([e['id'] for e in sung], ['aaaaaaaaaaa'])
+        self.assertEqual(sung[0]['raw'], 'BIGBANG - 거짓말(LIES) M/V')
+        self.assertEqual(self.client.delete('/api/songs/aaaaaaaaaaa').status_code, 200)
+        self.assertEqual(self.client.get('/api/state').json()['sung'], [])
+        self.assertNotIn('aaaaaaaaaaa', self.main.state.played_meta)
+        self.assertNotIn('aaaaaaaaaaa', self.main.state._meta_cache)
+
     def test_delete_refuses_queued_song(self):
         song = {'id': 'abcdefghijk', 'artist': 'IU', 'title': '좋은 날'}
         (Path(self.temp.name) / song['id']).mkdir()

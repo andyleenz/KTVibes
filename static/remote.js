@@ -1,5 +1,5 @@
 import {classicRemote,toastParts,emptyNote,secondsLeft} from './classic-remote.js';
-import {$,el,connect,api,clock,throttle,prepLabel,prepStatus,syncPosition,livePosition,syncRanges,REDUCED,thumbnail} from './shared.js';
+import {$,el,connect,api,clock,throttle,prepLabel,prepStatus,syncPosition,livePosition,syncRanges,REDUCED,thumbnail,compileSession,serverNow,songSignature} from './shared.js';
 import {openLyrics,lyricsState} from './remote-lyrics.js';
 const isClassic=()=>document.body.dataset.theme==='classic';
 let state,classicUi,libraryLoaded=false;
@@ -27,7 +27,7 @@ function render(next){
  $('connection').classList.toggle('warn',!state.player_audio);$('connection').classList.toggle('off',!tv);
  $('tv-lost').hidden=tv||!state.current;$('tv-mute').hidden=!tv||state.player_audio;
  document.body.dataset.theme=state.theme||'default';placeSheet();showNow(!before);showControls(before);showQueue(before);showClassic();classicUi?.render(state);lyricsState(state);showApplying();
- const ready=state.theme+[state.current,...state.upcoming].filter(i=>i?.status==='ready').map(i=>i.key).join();  // a theme switch loads that theme's lists
+ const ready=`${state.theme}:${state.current?.key||''}:${[state.current,...state.upcoming].filter(i=>i?.status==='ready').map(i=>i.key).join()}`;  // a theme switch or promotion loads the lists
  if(ready!==readyKeys){readyKeys=ready;if(isClassic()){loadRecent();classicUi?.loadBook();}else loadLibrary();}
  markQueued();
 }
@@ -403,7 +403,7 @@ function songRow(song){
  const thumb=el('div',undefined,'thumb');thumb.append(art);if(song.duration)thumb.append(el('span',clock(song.duration),'len'));
  const add=el('button',undefined,'ib add'),tag=el('span',undefined,'tag'),more=el('button',undefined,'ib dots');
  add.innerHTML=PLUS;add.setAttribute('aria-label',`Add ${song.title}`);more.innerHTML=MORE;more.setAttribute('aria-label',`More for ${song.title}`);tag.hidden=true;
- row.append(thumb,text,add,tag,more);row.song=song;row.plain=sub.textContent;
+ row.append(thumb,text,add,tag,more);row.song=song;row.plain=sub.textContent;row.sig=songSignature(song);
  const queue=async path=>{
   if(add.disabled)return;add.disabled=true;
   const before=state.upcoming.map(i=>i.key);
@@ -415,18 +415,33 @@ function songRow(song){
  markRow(row);
  return row;
 }
-// Where each song sits on stage or in the queue, refreshed whenever the queue changes.
-let placed=new Map(),placedShape;
+// Where each song sits on stage, in the queue, or in the active session's sung history.
+let session=null,placedShape;
 function markQueued(){
- const shape=JSON.stringify([state.current?.id,...state.upcoming.map(i=>[i.id,i.status])]);if(shape===placedShape)return;placedShape=shape;
- placed=new Map(state.upcoming.map((item,n)=>[item.id,{n:n+1,item}]));if(state.current)placed.set(state.current.id,{n:0,item:state.current});
+ if(!state)return;
+ const now=serverNow(state),minute=Math.floor(now/60);
+ const shape=JSON.stringify([minute,state.current?.id,state.current?.status,...state.upcoming.map(i=>[i.id,i.status]),...(state.sung||[]).map(s=>[s.id,s.at])]);
+ if(shape===placedShape)return;placedShape=shape;
+ session=compileSession(state,now);
  for(const row of document.querySelectorAll('.song-row'))markRow(row);
+ for(const row of document.querySelectorAll('.result[data-id]'))markClassicRow(row);
 }
+setInterval(markQueued,30000);
 function markRow(row){
- const at=placed.get(row.dataset.id),[,text,add,tag]=row.children,sub=text.lastChild;
- add.hidden=!!at;tag.hidden=!at;tag.textContent=at?(at.n?`#${at.n} in queue`:'Singing'):'';
- if(at&&at.item.status!=='ready'){sub.replaceChildren(el('em',at.item.status==='error'?'Error preparing':'Preparing'));}
- else if(sub.textContent!==row.plain)sub.textContent=row.plain;
+ const [,text,add,tag]=row.children,sub=text.lastChild;
+ const mark=session?.lookup(row.sig??(row.sig=songSignature(row.song)));
+ const exactActive=mark?.exact&&(mark.kind==='stage'||mark.kind==='queue');
+ add.hidden=!!exactActive;tag.hidden=!exactActive;
+ tag.textContent=exactActive?(mark.kind==='queue'?`#${mark.n} in queue`:'Singing'):'';
+ if(exactActive&&mark.item.status!=='ready'){sub.replaceChildren(el('em',mark.item.status==='error'?'Error preparing':'Preparing'));}
+ else if(!exactActive&&mark){const note=mark.kind==='sung'?mark.label:mark.kind==='stage'?'Singing now':'In queue';sub.replaceChildren(el('i',note,'sung'),row.plain);}
+ else if(sub.childElementCount||sub.textContent!==row.plain)sub.textContent=row.plain;
+}
+function markClassicRow(b){
+ const badge=b.querySelector('.sung-tag');if(!badge||!session)return;
+ const mark=session.lookup(b.sig??(b.sig=songSignature(b.song)));
+ badge.hidden=!mark;
+ badge.textContent=!mark?'':mark.kind==='sung'?mark.labelKo:mark.kind==='stage'?'부르는 중':'예약됨';
 }
 function songSheet(song,queue){
  const action=menuSheet(song);
@@ -490,7 +505,7 @@ function showLibrary(){
  let letter;
  for(const song of sorted(librarySort)){
   if(az&&song.letter!==letter){letter=song.letter;const h=el('div',letter,'letter');h.dataset.letter=letter;frag.append(h);}
-  let row=libraryRows.get(song.id);if(!row){row=songRow(song);libraryRows.set(song.id,row);}frag.append(row);
+  let row=libraryRows.get(song.id);if(!row){row=songRow(song);libraryRows.set(song.id,row);}else markRow(row);frag.append(row);
  }
  list.replaceChildren(frag);filterLibrary();
 }
@@ -551,7 +566,8 @@ const pick=(row,next)=>{const box=el('div',undefined,'pick');box.append(row,next
 // its play-next key puts it at the front instead (moving it up if it is already waiting).
 function showResult(song,list=$('results'),wrap=pick,index=-1){
  const b=el('button',undefined,index<0?'result':'result enter');
- const image=el('img');image.src=song.thumbnail;image.alt='';const info=el('div');const title=el('strong',song.title);if(song.cached)title.append(el('span','READY','tag'));const note=el('small',undefined,'result-note classic-only');info.append(title,el('small',`${song.channel} · ${clock(song.duration)}`),note);const status=el('span');icon(status,'add');b.append(image,info,status);
+ const image=el('img');image.src=song.thumbnail;image.alt='';const info=el('div');const title=el('strong',song.title);if(song.cached)title.append(el('span','READY','tag'));const sung=el('span',undefined,'tag sung-tag');sung.hidden=true;title.append(sung);const note=el('small',undefined,'result-note classic-only');info.append(title,el('small',`${song.channel} · ${clock(song.duration)}`),note);const status=el('span');icon(status,'add');b.append(image,info,status);
+ b.dataset.id=song.id;b.dataset.find=`${song.title} ${song.channel||song.artist||''}`.toLowerCase();b.song=song;b.sig=songSignature(song);markClassicRow(b);
  // Classic swaps the channel line for what happened to the add.
  const mark=(name,...text)=>{b.classList.remove('added','failed');b.classList.add(name);note.replaceChildren(...text);};
  const add=async(button,path,said,message)=>{
@@ -778,5 +794,5 @@ function showResults(){
 $('more').onclick=()=>{search.page++;loadPage();};
 // Keep the page's end clear of the dock, whatever its height.
 new ResizeObserver(()=>document.body.style.setProperty('--dock',`${$('dock').offsetHeight}px`)).observe($('dock'));
-classicUi=classicRemote({send,toast,haptic,swipeable});if(state)classicUi.render(state);
+classicUi=classicRemote({send,toast,haptic,swipeable,onBook:()=>document.querySelectorAll('.result[data-id]').forEach(markClassicRow)});if(state)classicUi.render(state);
 $('open-lyrics').onclick=()=>openLyrics(send);

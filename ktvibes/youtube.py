@@ -18,9 +18,9 @@ def suggest(query: str) -> list[str]:
         return [s for s in json.loads(response.read().decode("utf-8", "replace"))[1] if isinstance(s, str) and not NOT_MUSIC.search(s)][:8]
 
 def parse_title(title: str, channel: str = "") -> dict:
-    clean = re.sub(r"\s*[\[(（【][^\])）】]*(?:official|music video|lyrics?|mv|audio|4k|hd|hq|remaster(?:ed)?|官方|歌詞|歌词|뮤직비디오)[^\])）】]*[\])）】]", "", title, flags=re.I).strip()
+    clean = re.sub(r"\s*[\[(（【][^\])）】]*(?:official|music video|lyrics?|color\s*coded|han[/\s]*rom|rom[/\s]*eng|eng\s*sub|pinyin|m[./]?v|audio|visualizer|special\s*clip|4k|hd|hq|remaster(?:ed)?|官方|歌詞|歌词|字幕|動態歌詞|动态歌词|뮤직비디오|가사|자막|음원)[^\])）】]*[\])）】]", "", title, flags=re.I).strip()
     clean = re.sub(r"[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F]", "", clean).strip()  # emoji: "(Lyrics) 🎵"
-    clean = re.sub(r"\s*(?:[-–—|｜]|//)?\s*(?:official\s+)?(?:music\s+video|mv|lyric video|lyrics?)\s*$", "", clean, flags=re.I).strip()
+    clean = re.sub(r"\s*(?:[-–—|｜]|//)?\s*(?:official\s+)?(?:music\s+video|m[./]?v|lyric video|lyrics?|visualizer|가사|歌詞|歌词)\s*$", "", clean, flags=re.I).strip()
     bracketed = re.match(r"(.+?)\s*【([^】]+)】", clean)
     if bracketed:  # "周杰倫 Jay Chou【晴天 Sunny Day】", even with a trailing "華視偶像劇…片尾曲"
         return {"artist": bracketed[1], "title": bracketed[2]}
