@@ -505,7 +505,7 @@ def time_units(lines: list[dict], energy, hop: float = 0.05) -> list[dict]:
             start = round(max(line["t"], prev[-1][2] - 0.3), 2) if prev else line["t"]
             natural = min(4.5, max(1.8, sum(weight(u) for u in units) * 0.35))
             audio_end = len(energy) * hop if len(energy) else start + natural
-            end = min(audio_end, max(next_boundary, start + natural), start + 15)
+            end = min(audio_end, max(min(next_boundary, start + natural + 1.0), start + natural))
         else:
             end = min(next_boundary, line["t"] + 15)
             # LRC stamps often come before the previous line is finished: start after its last aligned word.
@@ -523,7 +523,17 @@ def time_units(lines: list[dict], energy, hop: float = 0.05) -> list[dict]:
             # "left": frame where this point is reached (a unit ends when its singing finishes).
             frame = int(np.searchsorted(clock, fraction * total + (1e-9 if side == "right" else -1e-9), side))
             return round(start + min(frame, len(clock) - 1) * hop + (hop if side == "left" else 0), 2)
-        line["units"] = [[unit, at(weights[i], "right") if i else start, at(weights[i + 1], "left")] for i, unit in enumerate(units)]
+        timed = []
+        for i, unit in enumerate(units):
+            if weights[i + 1] == 0:
+                u_start = u_end = at(0.0, "right")
+            elif weights[i + 1] == weights[i]:
+                u_start = u_end = at(weights[i], "left")
+            else:
+                u_start = at(weights[i], "right")
+                u_end = max(u_start, at(weights[i + 1], "left"))
+            timed.append([unit, u_start, u_end])
+        line["units"] = timed
     return lines
 
 def variants(name: str) -> list[str]:

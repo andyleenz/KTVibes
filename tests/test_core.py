@@ -1518,3 +1518,77 @@ class WhisperAlignTests(unittest.TestCase):
             aligned = whisper_align.align(lines, np.zeros(16000 * 16, dtype=np.float32), 16000)
         self.assertFalse(fake.kwargs["fast_mode"])
         self.assertEqual(aligned, {0, 2})
+
+    def test_trim_leading_silence_preserves_soft_opening_verse(self):
+        import numpy as np
+        from ktvibes import whisper_align
+        rate = 16000
+        # Quiet piano/vocal intro (0.06) at 14..18 s before a loud 1.0 climax at 30..45 s.
+        audio = np.zeros(45 * rate, dtype=np.float32)
+        audio[14 * rate:18 * rate] = 0.06
+        audio[30 * rate:45 * rate] = 1.0
+        _, offset = whisper_align._trim_leading_silence(audio, rate, first_lrc_t=13.3)
+        self.assertLessEqual(offset, 12.5)
+
+    def test_tighten_segment_words(self):
+        import numpy as np
+        from ktvibes import whisper_align
+        hop_s = 0.02
+        # Build synthetic RMS envelope with 20 ms frames (300 s long).
+        rms = np.zeros(int(300 / hop_s), dtype=np.float32)
+        def active(a, b, amp=0.5):
+            rms[int(a / hop_s):int(b / hop_s)] = amp
+
+        # 1) Leading silence on 'They [38.40-39.76]': singing starts at 39.58.
+        active(39.58, 40.30)
+        t1 = whisper_align._tighten_segment_words(
+            [("They ", 38.40, 39.76, 0.8), ("can ", 39.76, 40.00, 0.9), ("say", 40.00, 40.30, 0.9)],
+            rms, 0.05, lrc_t=39.20, hop_s=hop_s,
+        )
+        self.assertGreaterEqual(t1[0][1], 39.50)
+        self.assertLessEqual(t1[0][1], 39.60)
+
+        # 2) Trailing silence on 'sorry [241.36-243.72]': singing stops at 242.10.
+        active(241.36, 242.10)
+        t2 = whisper_align._tighten_segment_words(
+            [("sorry", 241.36, 243.72, 0.9)],
+            rms, 0.05, lrc_t=241.30, hop_s=hop_s,
+        )
+        self.assertGreaterEqual(t2[0][2], 242.10)
+        self.assertLessEqual(t2[0][2], 242.30)
+
+        # 3) Inter-line gap-dump on word[0] ('I [120.20-123.20]' before 'only [123.20-123.72]', lrc_t=122.79).
+        active(120.20, 125.00)
+        t3 = whisper_align._tighten_segment_words(
+            [("I ", 120.20, 123.20, 0.4), ("only ", 123.20, 123.72, 0.95), ("wanted", 123.72, 124.38, 0.95)],
+            rms, 0.05, lrc_t=122.79, hop_s=hop_s,
+        )
+        self.assertGreater(t3[0][1], 122.0)
+
+        # 4) Sustained 1-word belt ('completely [40.0-42.3]') remains untouched.
+        active(40.00, 42.30)
+        t4 = whisper_align._tighten_segment_words(
+            [("completely", 40.00, 42.30, 0.95)],
+            rms, 0.05, lrc_t=40.00, hop_s=hop_s,
+        )
+        self.assertAlmostEqual(t4[0][1], 40.00)
+        self.assertAlmostEqual(t4[0][2], 42.30)
+
+    def test_time_units_waits_for_onset_and_caps_echo_break(self):
+        import numpy as np
+        from ktvibes import lyrics
+        # 50 ms frames: 2 s of leading silence, then 2 s of singing.
+        energy = np.zeros(int(20.0 / 0.05), dtype=np.float32)
+        energy[int(2.0 / 0.05):int(4.0 / 0.05)] = 1.0
+        lines = [
+            {"t": 0.0, "text": "(hello world)"},
+            {"t": 15.0, "text": "next"},
+        ]
+        lyrics.time_units(lines, energy)
+        units = lines[0]["units"]
+        # Leading bracket and first word wait for vocal onset at 2.0 s.
+        self.assertGreaterEqual(units[0][1], 1.95)
+        self.assertGreaterEqual(units[1][1], 1.95)
+        # Echo line before a 15 s break is capped near start + natural (+ 1.0 s max).
+        natural = min(4.5, max(1.8, sum(lyrics.weight(u) for u in lyrics.split_units("(hello world)")) * 0.35))
+        self.assertLessEqual(units[-1][2], units[0][1] + natural + 1.1)

@@ -30,6 +30,7 @@ _NON_LATIN_LANGS = {
 _lock = threading.Lock()
 _model = None
 _loaded_key = None
+_warmed_key = None
 
 
 def _select_device() -> str:
@@ -120,9 +121,31 @@ def _load():
 
 
 def warm():
-    """Load the Whisper model ahead of the first song."""
+    """Load the Whisper model ahead of the first song and warm GPU kernels once."""
+    global _warmed_key
     with _lock:
-        _load()
+        model = _load()
+        if _warmed_key == _loaded_key:
+            return
+        try:
+            import numpy as np
+            import torch
+            import whisper
+
+            if not str(getattr(model, "device", "")).startswith("cuda"):
+                _warmed_key = _loaded_key
+                return
+            dummy = np.zeros(SAMPLE_RATE, dtype=np.float32)
+            padded = whisper.pad_or_trim(dummy)
+            n_mels = getattr(getattr(model, "dims", None), "n_mels", 80)
+            mel = whisper.log_mel_spectrogram(padded, n_mels=n_mels).to(model.device)
+            with torch.inference_mode():
+                features = model.embed_audio(mel.unsqueeze(0))
+                tokens = torch.tensor([[50258]], dtype=torch.long, device=model.device)
+                model.logits(tokens, features)
+            _warmed_key = _loaded_key
+        except Exception:
+            log.debug("Whisper kernel warmup skipped", exc_info=True)
 
 
 def _local_drift(drifts: dict[int, float], index: int, limit: int = 5) -> float:
@@ -154,28 +177,37 @@ def _trim_leading_silence(
     peak = float(np.percentile(energy, 95))
     if peak <= 0:
         return audio, 0.0
-    active = energy > peak * 0.15
+    # Detect gentle opening verses with a lower threshold so quiet intros aren't trimmed away,
+    # while keeping 0.15 * peak for sustained singing checks after spoken MV intros.
+    soft_active = energy > peak * 0.04
+    loud_active = energy > peak * 0.15
     run = max(1, int(round(0.25 / hop)))
-    csum = np.concatenate([[0], np.cumsum(active.astype(np.int32))])
+    csum = np.concatenate([[0], np.cumsum(soft_active.astype(np.int32))])
     hits = np.flatnonzero((csum[run:] - csum[:-run]) >= run)
     if not len(hits):
         return audio, 0.0
     first_vocal_s = int(hits[0]) * hop
     anchor_s = first_vocal_s
-    if first_lrc_t is not None and (first_lrc_t - first_vocal_s) >= 4.0:
-        gap_run = max(1, int(round(1.0 / hop)))
-        lo = int(round(first_vocal_s / hop))
-        hi = min(len(active), int(round(first_lrc_t / hop)))
-        has_gap = False
-        if hi - lo >= gap_run:
-            silent = (~active[lo:hi]).astype(np.int32)
-            sc = np.concatenate([[0], np.cumsum(silent)])
-            has_gap = bool(np.any((sc[gap_run:] - sc[:-gap_run]) >= gap_run))
-        a0 = max(0, int(round((first_lrc_t - 0.5) / hop)))
-        a1 = min(len(active), int(round((first_lrc_t + 2.0) / hop)))
-        lrc_active = a1 > a0 and float(active[a0:a1].mean()) >= 0.25
-        if has_gap and lrc_active:
-            anchor_s = first_lrc_t
+    if first_lrc_t is not None:
+        if first_vocal_s > first_lrc_t - 0.5:
+            w0 = max(0, int(round((first_lrc_t - 0.5) / hop)))
+            w1 = min(len(soft_active), int(round((first_lrc_t + 4.0) / hop)))
+            if w1 > w0 and float(soft_active[w0:w1].mean()) >= 0.15:
+                anchor_s = min(anchor_s, first_lrc_t)
+        elif (first_lrc_t - first_vocal_s) >= 4.0:
+            gap_run = max(1, int(round(1.0 / hop)))
+            lo = int(round(first_vocal_s / hop))
+            hi = min(len(loud_active), int(round(first_lrc_t / hop)))
+            has_gap = False
+            if hi - lo >= gap_run:
+                silent = (~loud_active[lo:hi]).astype(np.int32)
+                sc = np.concatenate([[0], np.cumsum(silent)])
+                has_gap = bool(np.any((sc[gap_run:] - sc[:-gap_run]) >= gap_run))
+            a0 = max(0, int(round((first_lrc_t - 0.5) / hop)))
+            a1 = min(len(loud_active), int(round((first_lrc_t + 2.0) / hop)))
+            lrc_active = a1 > a0 and float(loud_active[a0:a1].mean()) >= 0.25
+            if has_gap and lrc_active:
+                anchor_s = first_lrc_t
     offset_s = max(0.0, anchor_s - margin)
     if offset_s < 2.0:
         return audio, 0.0
@@ -260,6 +292,117 @@ def _clean_words(words, offset_s: float = 0.0) -> list[tuple[str, float, float, 
         if pl < 0.15 and (sl - ep) > 1.5:
             out[-1] = (wl, ep, ep + 0.2, pl)
     return _redistribute_collapsed(out)
+
+
+def _rms_envelope(audio_16k, rate: int = SAMPLE_RATE, hop_s: float = 0.02):
+    """Return (rms_frames, silence_threshold) at ``hop_s`` resolution on separated vocals."""
+    import numpy as np
+    audio = np.asarray(audio_16k, dtype=np.float32)
+    hop = max(1, int(round(rate * hop_s)))
+    n_frames = len(audio) // hop
+    if n_frames <= 0:
+        return np.zeros(0, dtype=np.float32), 0.0
+    frames = audio[:n_frames * hop].reshape(n_frames, hop)
+    rms = np.sqrt(np.mean(frames * frames, axis=1) + 1e-12)
+    p95 = float(np.percentile(rms, 95))
+    if p95 <= 1e-5:
+        return rms, 0.0
+    return rms, max(0.004, p95 * 0.06)
+
+
+def _tighten_segment_words(
+    words: list[tuple[str, float, float, float]],
+    rms,
+    thr: float,
+    lrc_t: float,
+    local_drift: float = 0.0,
+    prev_is_echo: bool = False,
+    hop_s: float = 0.02,
+) -> list[tuple[str, float, float, float]]:
+    """Clamp inter-line gap dumps on word[0] and trim silent vocal margins using RMS energy."""
+    import numpy as np
+    out = list(words)
+    if not out:
+        return out
+
+    # 1. Acoustic vocal-onset/offset tightening against separated-vocal RMS envelope.
+    if len(rms) > 0 and thr > 0:
+        n_frames = len(rms)
+        gap_frames = max(1, int(round(0.30 / hop_s)))
+        for idx, (w_text, s, e, p) in enumerate(out):
+            if e - s < 0.25:
+                continue
+            f0 = max(0, min(n_frames - 1, int(s / hop_s)))
+            f1 = max(f0 + 1, min(n_frames, int(math.ceil(e / hop_s))))
+            seg = rms[f0:f1]
+            act = np.flatnonzero(seg >= thr)
+            if not len(act):
+                continue
+
+            # Internal silent-valley check on word 0 (e.g. gap between previous line tail and real onset).
+            if idx == 0 and (e - s) >= 1.0 and len(out) >= 2 and (out[1][1] - e) <= 0.15:
+                last_act = int(act[-1])
+                if last_act >= gap_frames:
+                    silent = (seg[:last_act] < thr).astype(np.int32)
+                    sc = np.concatenate([[0], np.cumsum(silent)])
+                    runs = np.flatnonzero((sc[gap_frames:] - sc[:-gap_frames]) >= gap_frames)
+                    if len(runs):
+                        gap_end = int(runs[-1]) + gap_frames
+                        after = np.flatnonzero(seg[gap_end:last_act + 1] >= thr)
+                        if len(after):
+                            last_gap_end = gap_end + int(after[0])
+                            s = min(e - 0.14, s + last_gap_end * hop_s - 0.03)
+                            f0 = max(0, min(n_frames - 1, int(s / hop_s)))
+                            seg = rms[f0:f1]
+                            act = np.flatnonzero(seg >= thr)
+                            if not len(act):
+                                out[idx] = (w_text, s, e, p)
+                                continue
+
+            # Leading silence trim.
+            lead_sil = int(act[0]) * hop_s
+            prev_end = out[idx - 1][2] if idx > 0 else -1.0
+            min_lead = 0.12 if idx == 0 else 0.18
+            if lead_sil >= min_lead and (idx == 0 or (s - prev_end) >= 0.08):
+                s = min(e - 0.14, s + lead_sil - 0.03)
+
+            # Trailing silence trim.
+            if e - s >= 0.35:
+                f0 = max(0, min(n_frames - 1, int(s / hop_s)))
+                seg = rms[f0:f1]
+                off_thr = max(thr, float(np.percentile(seg, 90)) * 0.12) if (e - s) >= 1.2 else thr
+                act_end = np.flatnonzero(seg >= off_thr)
+                next_start = out[idx + 1][1] if idx + 1 < len(out) else 1e9
+                if len(act_end):
+                    trail_sil = (len(seg) - 1 - int(act_end[-1])) * hop_s
+                    if trail_sil >= 0.30 and (idx == len(out) - 1 or (next_start - e) >= 0.08):
+                        e = max(s + 0.14, e - trail_sil + 0.08)
+
+            out[idx] = (w_text, s, e, p)
+
+    # 2. Inter-line gap-dump clamp on out[0] when backing vocals/bleed bridged the gap.
+    if len(out) >= 2:
+        w0, s0, e0, p0 = out[0]
+        _, s1, _, _ = out[1]
+        _, _, el, _ = out[-1]
+        dur0 = e0 - s0
+        if (s1 - e0) <= 0.15 and dur0 > 0.9:
+            rest_w = max(1, sum(_word_weight(w[0]) for w in out[1:]))
+            spw = max(0.2, el - s1) / rest_w
+            w0_w = _word_weight(w0)
+            max_dur0 = max(0.95, min(1.8, w0_w * max(0.42, spw * 2.5)))
+            expected_t = lrc_t + local_drift
+            if dur0 > max_dur0 and (
+                p0 < 0.65
+                or s0 < expected_t - 0.7
+                or prev_is_echo
+                or dur0 > max(1.8, max_dur0 * 1.4)
+            ):
+                nat_dur0 = min(1.1, max(0.28, w0_w * min(0.45, max(0.22, spw * 1.3))))
+                s0 = max(s0, e0 - nat_dur0)
+                out[0] = (w0, s0, e0, p0)
+
+    return out
 
 
 def _validate_segment(words: list[tuple[str, float, float, float]], lrc_dur: float) -> bool:
@@ -462,6 +605,7 @@ def align(lines: list[dict], samples, rate: int, progress=None) -> set[int]:
 
         first_lrc_t = lines[lead_indices[0]]["t"] if lead_indices else None
         trimmed, trim_s = _trim_leading_silence(audio_16k, SAMPLE_RATE, first_lrc_t=first_lrc_t)
+        rms_20ms, rms_thr = _rms_envelope(audio_16k, SAMPLE_RATE)
         aligned: set[int] = set()
         drifts: dict[int, float] = {}
 
@@ -485,6 +629,14 @@ def align(lines: list[dict], samples, rate: int, progress=None) -> set[int]:
                 lrc_dur = max(0.5, lyrics.line_end(lines, index) - lines[index]["t"])
                 cw = _clean_words(result.segments[pos].words, trim_s)
                 if _validate_segment(cw, lrc_dur):
+                    cw = _tighten_segment_words(
+                        cw,
+                        rms_20ms,
+                        rms_thr,
+                        lines[index]["t"],
+                        local_drift=_local_drift(drifts, index),
+                        prev_is_echo=index > 0 and lyrics.echo(lines[index - 1]),
+                    )
                     units = map_words_to_units(lines[index]["text"], cw)
                     if units and prev_start is not None and units[0][1] < prev_start - 0.5:
                         continue  # reject backward jump onto an earlier repeated line
