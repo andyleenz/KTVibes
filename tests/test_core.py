@@ -1574,6 +1574,16 @@ class WhisperAlignTests(unittest.TestCase):
         self.assertAlmostEqual(t4[0][1], 40.00)
         self.assertAlmostEqual(t4[0][2], 42.30)
 
+        # 5) Mid-line single-unit word ('sorry' after vowel decay tail + 1.6s silence).
+        active(240.40, 241.36, amp=0.06)
+        active(241.36, 241.54, amp=0.05)
+        active(243.16, 243.72, amp=0.09)
+        t5 = whisper_align._tighten_segment_words(
+            [("I'm ", 240.40, 241.18, 0.8), ("so ", 241.18, 241.36, 0.9), ("sorry ", 241.36, 243.72, 0.9)],
+            rms, 0.007, lrc_t=240.40, hop_s=hop_s,
+        )
+        self.assertGreaterEqual(t5[2][1], 243.10)
+
     def test_time_units_waits_for_onset_and_caps_echo_break(self):
         import numpy as np
         from ktvibes import lyrics
@@ -1592,3 +1602,15 @@ class WhisperAlignTests(unittest.TestCase):
         # Echo line before a 15 s break is capped near start + natural (+ 1.0 s max).
         natural = min(4.5, max(1.8, sum(lyrics.weight(u) for u in lyrics.split_units("(hello world)")) * 0.35))
         self.assertLessEqual(units[-1][2], units[0][1] + natural + 1.1)
+
+        # Lead line after an aligned previous line skips brief spillover decay before a long silence.
+        spill = np.zeros(int(15.0 / 0.05), dtype=np.float32)
+        spill[int(1.0 / 0.05):int(2.2 / 0.05)] = 0.8
+        spill[int(6.5 / 0.05):int(10.0 / 0.05)] = 1.0
+        spill_lines = [
+            {"t": 1.0, "text": "you", "units": [["you", 1.0, 2.0]]},
+            {"t": 2.0, "text": "next line"},
+            {"t": 11.0, "text": ""},
+        ]
+        lyrics.time_units(spill_lines, spill)
+        self.assertGreaterEqual(spill_lines[1]["units"][0][1], 6.45)

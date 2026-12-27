@@ -339,25 +339,41 @@ def _tighten_segment_words(
             if not len(act):
                 continue
 
-            # Internal silent-valley check on word 0 (e.g. gap between previous line tail and real onset).
-            if idx == 0 and (e - s) >= 1.0 and len(out) >= 2 and (out[1][1] - e) <= 0.15:
+            # Internal silent-valley check (word 0 after a previous line, or single-unit mid-line word).
+            check_valley = (e - s) >= 1.0 and (
+                (idx == 0 and len(out) >= 2 and (out[1][1] - e) <= 0.15)
+                or (idx > 0 and len(lyrics.split_units(w_text.strip())) == 1)
+            )
+            if check_valley:
                 last_act = int(act[-1])
                 if last_act >= gap_frames:
                     silent = (seg[:last_act] < thr).astype(np.int32)
                     sc = np.concatenate([[0], np.cumsum(silent)])
                     runs = np.flatnonzero((sc[gap_frames:] - sc[:-gap_frames]) >= gap_frames)
                     if len(runs):
-                        gap_end = int(runs[-1]) + gap_frames
+                        r0 = int(runs[-1])
+                        g_start = r0
+                        while g_start > 0 and seg[g_start - 1] < thr:
+                            g_start -= 1
+                        gap_end = r0 + gap_frames
                         after = np.flatnonzero(seg[gap_end:last_act + 1] >= thr)
                         if len(after):
                             last_gap_end = gap_end + int(after[0])
-                            s = min(e - 0.14, s + last_gap_end * hop_s - 0.03)
-                            f0 = max(0, min(n_frames - 1, int(s / hop_s)))
-                            seg = rms[f0:f1]
-                            act = np.flatnonzero(seg >= thr)
-                            if not len(act):
-                                out[idx] = (w_text, s, e, p)
-                                continue
+                            pre_act = float((seg[:g_start] >= thr).sum()) * hop_s
+                            post_act = float((seg[last_gap_end:] >= thr).sum()) * hop_s
+                            allow_advance = idx == 0 or (
+                                pre_act <= 0.35
+                                and post_act >= 0.25
+                                and float(seg[last_gap_end:].max()) >= float(seg[:max(1, g_start)].max()) * 0.8
+                            )
+                            if allow_advance:
+                                s = min(e - 0.14, s + last_gap_end * hop_s - 0.03)
+                                f0 = max(0, min(n_frames - 1, int(s / hop_s)))
+                                seg = rms[f0:f1]
+                                act = np.flatnonzero(seg >= thr)
+                                if not len(act):
+                                    out[idx] = (w_text, s, e, p)
+                                    continue
 
             # Leading silence trim.
             lead_sil = int(act[0]) * hop_s

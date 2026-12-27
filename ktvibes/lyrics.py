@@ -513,6 +513,16 @@ def time_units(lines: list[dict], energy, hop: float = 0.05) -> list[dict]:
             start = min(max(line["t"], previous[-1][2] if previous else 0), end - 0.5) if end - line["t"] > 0.5 else line["t"]
         window = energy[int(start / hop): max(int(start / hop) + 1, int(end / hop))]
         active = window > max(floor, float(np.percentile(window, 90)) * 0.25) if len(window) else window
+        if not backing and previous and start <= previous[-1][2] + 0.1 and len(active) >= 20:
+            tail_n = max(1, int(round(0.4 / hop)))
+            gap_n = max(1, int(round(0.5 / hop)))
+            total_act = int(active.sum())
+            for g0 in range(min(tail_n + 1, len(active) - gap_n)):
+                if not active[g0:g0 + gap_n].any():
+                    if int(active[g0 + gap_n:].sum()) >= max(4, (total_act * 3) // 4):
+                        active = active.copy()
+                        active[:g0 + gap_n] = False
+                    break
         if active.sum() < 4:
             active = np.ones(max(1, int(min(end - start, len(units) * 0.4) / hop)), bool)
         clock = np.cumsum(active) * hop  # singing time elapsed at each frame end
