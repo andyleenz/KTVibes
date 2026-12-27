@@ -1,7 +1,7 @@
-import {$,el,connect,api,clock,throttle,prepLabel,syncRanges,REDUCED,thumbnail,newSongs,GUIDE_BADGES,prepStatus} from './shared.js';
+import {$,el,connect,api,clock,throttle,prepLabel,syncRanges,REDUCED,thumbnail,newSongs,GUIDE_BADGES,prepStatus,twoLinesPair} from './shared.js';
 const music=$('instrumental'),voice=$('vocals'),video=$('backdrop');
 video.muted=true;
-let breather=0,guide,state,lyrics=[],firstLine=-1,stemGain=1,currentKey=null,context,musicGain,voiceGain,shifter,enabled=false,activeLine=-1,starting=false,generation=0,lastReport=0,seekTo=null,serverSkew=0,buffering=false,videoStarting=false,lyricsPositioned=false,lastSeek=0,shownPair='',fitKey='';
+let breather=0,guide,state,lyrics=[],firstLine=-1,stemGain=1,currentKey=null,context,musicGain,voiceGain,shifter,enabled=false,activeLine=-1,lastCleared=false,starting=false,generation=0,lastReport=0,seekTo=null,serverSkew=0,buffering=false,videoStarting=false,lyricsPositioned=false,lastSeek=0,shownPair='',fitKey='';
 const error=text=>$('tv-error').textContent=text;
 // This screen remembers its own display settings and restores them each time it (re)connects.
 const SETTINGS='ktvibes.tv-settings',SETTING_KEYS=['lyric_scale','vocal','guide','video_mode','lyric_mode'];let restoring=false;
@@ -110,31 +110,20 @@ function render(next){
 let lyricsRev=0,songLyrics=[],splitDone=false,slots=[],wipes=[],counting=null,still=false;  // counting: the line showing count-in dots; still: place the next lines without animating (after a resize)
 const showVideo=()=>!!state?.current?.video&&state.video_mode!=='hide';
 // Place the lyrics from scratch (new song or lyrics, layout, size, guide or window change).
-function relayout(){shownPair='';lyricsPositioned=false;splitDone=false;if(lyrics!==songLyrics){activeLine=-1;placeLyrics(songLyrics);}}
+function relayout(){shownPair='';lyricsPositioned=false;splitDone=false;lastCleared=false;if(lyrics!==songLyrics){activeLine=-1;placeLyrics(songLyrics);}}
 // Two-line KTV, like a karaoke machine: lines take turns in a top and a bottom slot, and the next
 // line is always up before it is sung. A line gives its slot to the line after next as soon as the
 // following line starts. Over an instrumental break (GAP), the screen clears once the last line is
 // sung, and the next two lines come up together for the count-in; each section starts in the top slot.
 // A backing-vocal line "(…)" keeps the lead line it is sung over on screen.
-const GAP=4,HOLD=1,LEAD=1.5;  // seconds: a break this long clears the screen, HOLD after the last line ends; LEAD: least warning before a line is sung
+const GAP=5,HOLD=1,LEAD=1.5;  // seconds: a break this long clears the screen, HOLD after the last line ends; LEAD: least warning before a line is sung
 const startOf=i=>lyrics[i]?(lyrics[i].start??lyrics[i].t):Infinity;
 const endOf=i=>lyrics[i]?.units?.at(-1)?.[2]??startOf(i+1);
 const breakAfter=i=>i>=0&&startOf(i+1)-endOf(i)>GAP;
 function twoLines(index,time){
  if(firstLine<0)return;
  if(!splitDone&&$('lyrics').clientWidth){splitDone=true;fitSong();if(splitLong()){activeLine=-1;lyricsPositioned=false;return;}}
- let shown;
- if(index<0)shown=[firstLine,firstLine+1];
- else if(lyrics[index].over!=null)shown=[index-1,index];
- // The previous line keeps its slot until its last word has finished filling.
- else if(index>0&&time<endOf(index-1)&&!breakAfter(index-1))shown=[index-1,index];
- // Both halves of a line split to fit stay up together while the second is sung, so the sentence reads as one,
- // unless the next line needs its slot sooner to come up LEAD seconds before it is sung.
- else if(lyrics[index].continues&&time<Math.min(endOf(index),startOf(index+1)-LEAD))shown=[index-1,index];
- else if(breakAfter(index)&&time>endOf(index)+HOLD)shown=time<startOf(index+1)-COUNT_IN?[]:[index+1,index+2];
- // The last line before a break has no next line to show, so the line before it stays up.
- else shown=breakAfter(index)?(index>0&&!breakAfter(index-1)?[index-1,index]:[index]):[index,index+1];
- shown=shown.filter(i=>i>=0&&i<lyrics.length&&(i===shown.at(-1)||!breakAfter(i)));
+ const shown=twoLinesPair(lyrics,firstLine,index,time,startOf,endOf,breakAfter,{hold:HOLD,lead:LEAD,countIn:COUNT_IN,keepPrev:index>0&&time<endOf(index-1)&&!breakAfter(index-1)});
  const pair=shown.join();if(pair===shownPair)return;shownPair=pair;
  [...$('lyrics').children].forEach((line,i)=>{
   const on=shown.includes(i);
@@ -350,7 +339,7 @@ async function start(){
   if(token===generation&&e.name==='NotAllowedError'){music.pause();voice.pause();enabled=false;send({action:'audio',value:false});$('enable').hidden=false;$('audio-error').textContent='Click anywhere to turn sound back on.';}
  }finally{if(token===generation)starting=false;}
 }
-const COUNT_IN=4;  // seconds before the first line that the lyrics appear
+const COUNT_IN=3;  // seconds before the first line that the lyrics appear
 function frame(now){
  if(state){
   const waiting=state.current&&(Date.now()/1000+serverSkew)<state.transition_until;
@@ -379,11 +368,14 @@ function frame(now){
    // Each song starts at the beginning, without inheriting the previous scroll.
    // A backing-vocal line "(…)" is sung over the lead line, so the lead stays lit and centered under it.
    const leadLine=lines[index]?.over??index,echoing=leadLine!==index;
-   if(!waiting&&(!lyricsPositioned||index!==activeLine)){
+   const cleared=index>=0&&breakAfter(index)&&time>Math.max(endOf(index),echoing?endOf(leadLine):0)+HOLD;
+   const wipeLine=n=>{const units=lines[n]?.units,wipe=wipes[n],fill=(from,to)=>Math.max(0,Math.min(1,(time-from)/Math.max(.05,to-from)));if(!units||!wipe)return;units.forEach(([,from,to],i)=>wipe.spans[i]?.style.setProperty('--p',fill(from,to)));for(const [rt,from,to] of wipe.rts)rt.style.setProperty('--p',fill(from,to));};
+   if(!waiting&&(!lyricsPositioned||index!==activeLine||cleared!==lastCleared)){
     const firstPosition=!lyricsPositioned;
-    activeLine=index;
+    if(cleared&&!lastCleared){for(const n of echoing?[leadLine,index]:[index])wipeLine(n);}
+    activeLine=index;lastCleared=cleared;
     const container=$('lyrics');
-    [...container.children].forEach((line,i)=>{line.classList.toggle('active',i===index||i===leadLine);line.classList.toggle('past',i<leadLine);});
+    [...container.children].forEach((line,i)=>{const on=!cleared&&(i===index||i===leadLine);line.classList.toggle('active',on);line.classList.toggle('past',cleared?i<=index:i<leadLine);});
     // Before the first line is sung, keep it centered, ready for the count-in.
     const line=container.children[leadLine>=0?leadLine:firstLine];
     if(state.lyric_mode!=='two')container.scrollTo({
@@ -409,12 +401,7 @@ function frame(now){
    if(dotted&&dotted.dataset.dots!==dots)dotted.dataset.dots=dots;
    counting=dotted;
    // KTV wipe: each character/word fills left to right over its sung interval.
-   for(const n of echoing?[leadLine,index]:[index]){
-    const units=lines[n]?.units,wipe=wipes[n],fill=(from,to)=>Math.max(0,Math.min(1,(time-from)/Math.max(.05,to-from)));
-    if(!units||!wipe)continue;
-    units.forEach(([,from,to],i)=>wipe.spans[i]?.style.setProperty('--p',fill(from,to)));
-    for(const [rt,from,to] of wipe.rts)rt.style.setProperty('--p',fill(from,to));
-   }
+   if(!cleared)for(const n of echoing?[leadLine,index]:[index])wipeLine(n);
    $('elapsed').textContent=clock(music.currentTime);$('progress').parentElement.style.setProperty('--p',Math.min(1,music.currentTime/(state.current.duration||1)));
    if(classic()&&state.current.music_end&&!music.paused&&music.currentTime>=state.current.music_end)finish();
    if(now-lastReport>2000&&!music.paused){lastReport=now;send({action:'progress',key:currentKey,position:music.currentTime});}
