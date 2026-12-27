@@ -600,7 +600,10 @@ def _extract_features(lines: list[dict], samples: np.ndarray, rate: int) -> list
         units = line.get("units") or []
         if not units or not line.get("text"):
             continue
-        t0, t1 = float(units[0][1]), float(units[-1][2])
+        u_end = float(units[-1][2])
+        if len(units) >= 2:
+            u_end = min(u_end, max(float(units[-2][2]), float(units[-1][1])) + 1.0)
+        t0, t1 = float(units[0][1]), max(float(units[0][2]), u_end)
         dur = t1 - t0
         if dur < 0.35:
             continue
@@ -791,9 +794,9 @@ def _classify_cluster_gender(probs: list[list[float]]) -> str:
         return "male"
     if float(P[:, 2].mean()) >= 0.12 or int((P[:, 2] >= 0.25).sum()) >= 2:
         return "child"
-    if float(P[:, 0].mean()) >= 0.72 and float(np.percentile(P[:, 1], 75)) < 0.25 and float(P[:, 1].max()) < 0.45:
+    if float(P[:, 0].mean()) >= 0.72 and float(np.percentile(P[:, 1], 80)) < 0.30:
         return "female"
-    if float(P[:, 1].mean()) >= 0.25 or float(np.percentile(P[:, 1], 75)) >= 0.30 or float(P[:, 1].max()) >= 0.45:
+    if float(P[:, 1].mean()) >= 0.25 or float(np.percentile(P[:, 1], 75)) >= 0.30:
         return "male"
     return "female" if float(P[:, 0].mean()) >= 0.75 else "male"
 
