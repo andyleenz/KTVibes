@@ -1575,12 +1575,13 @@ class WhisperAlignTests(unittest.TestCase):
         self.assertAlmostEqual(t4[0][2], 42.30)
 
         # 5) Mid-line single-unit word ('sorry' after vowel decay tail + 1.6s silence).
-        active(240.40, 241.36, amp=0.06)
-        active(241.36, 241.54, amp=0.05)
-        active(243.16, 243.72, amp=0.09)
+        rms5 = np.zeros(int(300 / hop_s), dtype=np.float32)
+        rms5[int(240.40 / hop_s):int(241.36 / hop_s)] = 0.06
+        rms5[int(241.36 / hop_s):int(241.54 / hop_s)] = 0.05
+        rms5[int(243.16 / hop_s):int(243.72 / hop_s)] = 0.09
         t5 = whisper_align._tighten_segment_words(
             [("I'm ", 240.40, 241.18, 0.8), ("so ", 241.18, 241.36, 0.9), ("sorry ", 241.36, 243.72, 0.9)],
-            rms, 0.007, lrc_t=240.40, hop_s=hop_s,
+            rms5, 0.007, lrc_t=240.40, hop_s=hop_s,
         )
         self.assertGreaterEqual(t5[2][1], 243.10)
 
