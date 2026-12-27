@@ -791,11 +791,11 @@ def _classify_cluster_gender(probs: list[list[float]]) -> str:
         return "male"
     if float(P[:, 2].mean()) >= 0.12 or int((P[:, 2] >= 0.25).sum()) >= 2:
         return "child"
-    if float(P[:, 0].mean()) >= 0.60 and float(np.percentile(P[:, 1], 75)) < 0.30:
+    if float(P[:, 0].mean()) >= 0.72 and float(np.percentile(P[:, 1], 75)) < 0.25 and float(P[:, 1].max()) < 0.45:
         return "female"
-    if float(P[:, 1].mean()) >= 0.30 or float(np.percentile(P[:, 1], 75)) >= 0.35:
+    if float(P[:, 1].mean()) >= 0.25 or float(np.percentile(P[:, 1], 75)) >= 0.30 or float(P[:, 1].max()) >= 0.45:
         return "male"
-    return "female" if float(P[:, 0].mean()) >= 0.70 else "male"
+    return "female" if float(P[:, 0].mean()) >= 0.75 else "male"
 
 
 def _map_clusters_to_voices(cluster_genders: list[str]) -> dict[int, str]:
@@ -1003,8 +1003,8 @@ def _assign_voices_with_gender(lines: list[dict], features: list[dict], wav16: n
                 chosen_labels, chosen_centers, chosen_genders = labels3, centers3, genders3
 
     if chosen_labels is None:
-        clips2_0 = _select_top_gender_clips(fit, labels2, centers2, 0, wav16, 6)
-        clips2_1 = _select_top_gender_clips(fit, labels2, centers2, 1, wav16, 6)
+        clips2_0 = _select_top_gender_clips(fit, labels2, centers2, 0, wav16, 8)
+        clips2_1 = _select_top_gender_clips(fit, labels2, centers2, 1, wav16, 8)
         probs2 = _score_gender_clips(clips2_0 + clips2_1)
         chosen_genders = [
             _classify_cluster_gender(probs2[: len(clips2_0)]),

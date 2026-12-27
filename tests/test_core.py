@@ -1392,9 +1392,11 @@ class DuetDetectionTests(unittest.TestCase):
         # K=3 A Million Dreams: child + female + male -> child & male Blue (v1), female Pink (v2).
         self.assertEqual(duet._classify_cluster_gender([[0.45, 0.25, 0.30], [0.30, 0.40, 0.30], [0.60, 0.35, 0.05]]), "child")
         self.assertEqual(duet._map_clusters_to_voices(["child", "female", "male"]), {0: "v1", 1: "v2", 2: "v1"})
-        # High-tenor male (e.g. Chester in In The End: p75_male >= 0.35) -> still classified as male -> Blue + Amber.
+        # High-tenor male (e.g. Chester in In The End: p75_male >= 0.35 or max_male >= 0.45) -> still male -> Blue + Amber.
         chester = [[0.75, 0.25, 0.0], [0.75, 0.25, 0.0], [0.55, 0.45, 0.0], [0.60, 0.40, 0.0]]
         self.assertEqual(duet._classify_cluster_gender(chester), "male")
+        chester_6 = [[0.66, 0.34, 0.0], [0.78, 0.22, 0.0], [0.46, 0.54, 0.0], [0.89, 0.11, 0.0], [0.92, 0.08, 0.0], [0.83, 0.17, 0.0]]
+        self.assertEqual(duet._classify_cluster_gender(chester_6), "male")
         self.assertEqual(duet._map_clusters_to_voices(["male", "male"]), {0: "v1", 1: "v3"})
         # Same-gender female -> Pink + Amber.
         self.assertEqual(duet._map_clusters_to_voices(["female", "female"]), {0: "v2", 1: "v3"})
