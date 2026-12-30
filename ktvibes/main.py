@@ -24,6 +24,7 @@ state = State()
 @asynccontextmanager
 async def lifespan(app):
     CACHE.mkdir(parents=True, exist_ok=True)
+    youtube.configure_cache(CACHE)
     state.build = build()
     await asyncio.to_thread(songbook.backfill, CACHE, stems.prepared)  # caches from before the songbook
     state.restore(CACHE / "queue.json", seed=lambda: {id: meta["prepared"] for id, meta in prepared_songs().items()})

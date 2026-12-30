@@ -265,6 +265,7 @@ class State:
         self.upcoming.remove(waiting)
         self.upcoming.insert(0, waiting)
         self.promote()  # a ready song moved ahead of one still downloading can start on an empty stage
+        self.wake.set()
         await self.broadcast()
         return waiting
 

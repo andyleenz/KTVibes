@@ -176,7 +176,7 @@ body:not([data-theme=classic]) #queue .thumb .art{width:52px;height:52px;margin:
 body:not([data-theme=classic]) #queue .ring{display:none}
 body:not([data-theme=classic]) #queue h3{font:700 16px/1.25 'DM Sans','Noto Sans CJK SC','Noto Sans CJK KR',sans-serif;white-space:normal;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
 body:not([data-theme=classic]) #queue p{font-size:14px}
-body:not([data-theme=classic]) #queue .status{color:#ffd29e}body:not([data-theme=classic]) #queue .row.ready .status{color:inherit}body:not([data-theme=classic]) #queue .row.error .status{color:#ff9f8f}
+body:not([data-theme=classic]) #queue .status{color:#ffd29e}body:not([data-theme=classic]) #queue .row.queued .status{color:var(--muted)}body:not([data-theme=classic]) #queue .row.ready .status{color:inherit}body:not([data-theme=classic]) #queue .row.error .status{color:#ff9f8f}
 body:not([data-theme=classic]) #queue .row.error .error{display:none}
 body:not([data-theme=classic]) #queue .retry{flex:none;height:36px;margin:0;padding:0 14px;border:0;border-radius:18px;background:#ffffff14;font-size:14px;font-weight:700}
 body:not([data-theme=classic]) #queue .row.error .grip{display:none}
