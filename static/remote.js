@@ -517,17 +517,23 @@ $('library-filter').oninput=filterLibrary;
  const done=()=>{last?.classList.remove('on');last=null;};rail.addEventListener('pointerup',done);rail.addEventListener('pointercancel',done);
 }
 // The library opens as its own history entry, so the phone's Back button closes it.
+let libraryHistory=false;
 function openLibrary(){
- $('library').hidden=false;document.body.classList.add('library-open');history.pushState({library:true},'');
+ $('library').hidden=false;document.body.classList.add('library-open');
+ if(!libraryHistory){try{history.pushState({library:true},'');libraryHistory=true;}catch{}}
  for(const o of $('library-chips').children)o.setAttribute('aria-pressed',o.dataset.sort===librarySort);
  showLibrary();$('library').scrollTop=0;
  if(!REDUCED.matches)$('library').animate([{opacity:0,transform:'translateY(24px)'},{opacity:1,transform:'none'}],{duration:320,easing:'cubic-bezier(.2,0,0,1)'});
 }
 function closeLibrary(){$('library').hidden=true;document.body.classList.remove('library-open');}
+function dismissLibrary(){
+ closeLibrary();
+ if(libraryHistory){libraryHistory=false;try{history.back();}catch{}}
+}
 $('ready-all').onclick=openLibrary;
-$('library-back').onclick=()=>history.state?.library?history.back():closeLibrary();
-addEventListener('popstate',()=>{if(!$('library').hidden&&!history.state?.library)closeLibrary();});  // only when its own entry was popped
-addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('library').hidden&&!document.querySelector('.lyric-sheet'))$('library-back').click();});
+$('library-back').onclick=dismissLibrary;
+addEventListener('popstate',()=>{if(!$('library').hidden&&!history.state?.library){libraryHistory=false;closeLibrary();}});  // only when its own entry was popped
+addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('library').hidden&&!document.body.classList.contains('sheet-open')&&!document.querySelector('.lyric-sheet'))dismissLibrary();});
 // Search: songs already prepared that match, filtered here as you type, sit above YouTube's results.
 function showLocal(){
  const q=$('query').value.trim().toLowerCase(),on=!!q&&!isClassic();
