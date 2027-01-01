@@ -201,7 +201,7 @@ body:not([data-theme=classic]) #queue .row.lifted{padding:8px;margin:0 -8px}
 
 /* Dock: tucked away while the now-playing card is on screen. */
 .dock{position:fixed;left:0;right:0;bottom:0;z-index:20;padding:10px max(16px,calc(50% - 264px)) calc(12px + env(safe-area-inset-bottom));background:#1b1f1d;border-top:1px solid var(--line);transition:transform .5s var(--spring-soft)}
-.dock.away{transform:translateY(calc(100% + 8px))}
+.dock.away{transform:translateY(calc(100% + 8px));pointer-events:none}
 .dock .bar{position:absolute;top:-3px;left:0;right:0;height:3px;border-radius:0;background:transparent;cursor:default}
 .dock-row{display:flex;align-items:center;gap:10px}.dock .ghost.icon,.dock .qchip{border-color:transparent;background:none}.dock .ghost.icon{flex:none;width:40px}.dock .qchip{padding:0 6px;margin-left:-6px}
 .dock-now{flex:1;min-width:0;display:flex;align-items:center;gap:10px;text-align:left}
@@ -352,6 +352,7 @@ body:not([data-theme=classic]) .lyric-sheet .handle{display:block;flex:none;widt
  body:not([data-theme=classic]) #queue-heading{margin-top:20px}
  /* The library covers the left column only, so the queue stays in view beside it. */
  .library{--lib-w:50vw;right:auto;width:var(--lib-w);padding-right:24px;padding-left:24px;border-right:1px solid var(--line)}
+ body:not([data-theme=classic]):has(#dock.away) .library{padding-bottom:calc(24px + env(safe-area-inset-bottom))}
  .library .rail{right:calc(100vw - var(--lib-w) + 2px)}
 }
 @media(min-width:1000px){
@@ -397,7 +398,10 @@ body:not([data-theme=classic]) :is(#recent-heading,#recent){display:none}
 body:not([data-theme=classic]) .skeleton{padding:8px 0;border:0;background:none}body:not([data-theme=classic]) .skeleton>i{width:52px;height:52px;border-radius:10px}
 /* The library: a full-screen layer over home, the dock still below it; the phone's Back closes it. */
 .library{position:fixed;inset:0;z-index:19;overflow-y:auto;overscroll-behavior:contain;padding:calc(10px + env(safe-area-inset-top)) 34px calc(var(--dock) + 24px) 18px;background:var(--bg)}
-body.library-open{overflow:hidden}
+@media(max-width:599px){body:is(.library-open,.search-open){overflow:hidden}.search-sheet{padding-right:18px}}
+.search-sheet .lib-top h1{display:flex;align-items:baseline;gap:6px;min-width:0}
+.search-sheet .lib-top h1>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.search-sheet .lib-top small{flex:none}
 .library>*{max-width:560px;margin-left:auto;margin-right:auto}
 .lib-top{display:flex;align-items:center;gap:6px;margin-bottom:10px}.lib-top .round{margin-left:-8px;width:40px;height:40px;flex:none}.lib-top svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
 .lib-top h1{font-size:28px;letter-spacing:-.6px}.lib-top small{font:500 15px 'DM Sans',sans-serif;color:var(--muted);margin-left:4px}

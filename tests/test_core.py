@@ -46,6 +46,27 @@ class MusicFilterTests(unittest.TestCase):
         self.assertFalse(is_music('周杰倫最好聽的20首歌曲', 4000))
         self.assertFalse(is_music('Intro', 30))
 
+    def test_search_fetches_twenty_items_per_page(self):
+        import yt_dlp
+        from ktvibes import youtube
+        calls = []
+
+        class FakeYDL:
+            def __init__(self, opts):
+                self.opts = opts
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+            def extract_info(self, url, download=False):
+                calls.append((url, self.opts['playlist_items']))
+                return {'entries': [{'id': 'dQw4w9WgXcQ', 'title': 'IU - Blueming', 'channel': 'IU', 'duration': 220}]}
+
+        with unittest.mock.patch.object(yt_dlp, 'YoutubeDL', FakeYDL):
+            youtube.search('IU', 0)
+            youtube.search('IU', 1)
+        self.assertEqual(calls, [('ytsearch20:IU', '1-20'), ('ytsearch40:IU', '21-40')])
+
 class QueueTests(unittest.IsolatedAsyncioTestCase):
     async def test_guide_cycles_only_through_modes_with_content(self):
         state = State()

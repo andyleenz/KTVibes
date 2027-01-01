@@ -64,3 +64,20 @@ export function livePosition(s,now=Date.now()/1000){
  if(!s.current)return 0;
  return Math.min(Math.max(s.floor,predicted(s,now)),s.current.duration||Infinity);
 }
+// Inline YouTube search preview count: adapts to viewport height, split layout, and local matches.
+export function inlineSearchLimit({width=390,height=720,localCount=0,hasHero=false,dockHeight=84}={}){
+ const localShown=Math.min(localCount,5);
+ const localHeight=localCount>0?localShown*68+100+(localCount>5?50:0):0;
+ if(width<600){
+  const reserve=hasHero?155:Math.max(96,dockHeight+16);
+  const usable=height-124-54-localHeight-reserve;
+  return Math.max(3,Math.min(6,Math.floor(usable/68)));
+ }
+ const usable=height-210-localHeight;
+ const minRows=localCount>0?4:5;
+ return Math.max(minRows,Math.min(10,Math.floor(usable/68)));
+}
+// On 1-column screens, an open overlay hides #hero visually, so keep the bottom dock visible.
+export function shouldHideDock({heroVisible=false,overlayOpen=false,splitLayout=false}={}){
+ return Boolean(heroVisible&&!(overlayOpen&&!splitLayout));
+}
