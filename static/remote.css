@@ -184,6 +184,8 @@ body:not([data-theme=classic]) #queue .grip{width:32px;color:#ffffff59}body:not(
 body:not([data-theme=classic]) #queue .row.lifted{padding:8px;margin:0 -8px}
 .seeall{width:100%;margin-top:8px;padding:13px;border-radius:14px;background:#ffffff0d;font-size:15px;font-weight:700;transition:transform .3s var(--bouncy)}
 .seeall:active{transform:scale(.98)}
+body:not([data-theme=classic]) #more{height:auto;margin-top:8px;padding:13px;border:0;border-radius:14px;background:#ffffff0d;font-size:15px;font-weight:700;transition:transform .3s var(--bouncy)}
+body:not([data-theme=classic]) #more:active{transform:scale(.98)}
 
 /* Recent: swipe a row left to reveal Delete; ⋯ opens more actions. */
 .swipe{position:relative}
@@ -399,7 +401,10 @@ body:not([data-theme=classic]) .skeleton{padding:8px 0;border:0;background:none}
 .library{position:fixed;inset:0;z-index:19;overflow-y:auto;overscroll-behavior:contain;padding:calc(10px + env(safe-area-inset-top)) 34px calc(var(--dock) + 24px) 18px;background:var(--bg)}
 body.library-open{overflow:hidden}
 .library>*{max-width:560px;margin-left:auto;margin-right:auto}
-.lib-top{display:flex;align-items:center;gap:6px;margin-bottom:10px}.lib-top .round{margin-left:-8px;width:40px;height:40px;flex:none}.lib-top svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
+.lib-top{position:sticky;top:calc(-10px - env(safe-area-inset-top));z-index:3;display:flex;align-items:center;gap:6px;margin:calc(-10px - env(safe-area-inset-top)) auto 10px;padding:calc(10px + env(safe-area-inset-top)) 0 8px;background:var(--bg);transition:transform .24s var(--emph)}
+.library.scrolled:not(.top-hidden) .lib-top{box-shadow:0 1px 0 #ffffff14}
+.library.top-hidden .lib-top{transform:translateY(calc(-100% - 4px));pointer-events:none}
+.lib-top .round{margin-left:-8px;width:40px;height:40px;flex:none}.lib-top svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
 .lib-top h1{font-size:28px;letter-spacing:-.6px}.lib-top small{font:500 15px 'DM Sans',sans-serif;color:var(--muted);margin-left:4px}
 .lib-filter{display:block;width:100%;height:48px;margin-bottom:12px;padding:0 16px;border-radius:24px;border:1px solid var(--line);background:var(--panel);font-size:16px;outline:none}.lib-filter:focus{border-color:#d7fc7066}
 .letter{position:sticky;top:calc(-10px - env(safe-area-inset-top));z-index:1;padding:10px 0 2px;background:var(--bg);color:var(--lime);font:700 15px 'Space Grotesk',sans-serif}

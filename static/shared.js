@@ -64,3 +64,20 @@ export function livePosition(s,now=Date.now()/1000){
  if(!s.current)return 0;
  return Math.min(Math.max(s.floor,predicted(s,now)),s.current.duration||Infinity);
 }
+// Reveal-on-scroll-up / hide-on-scroll-down state transition for sticky overlay headers.
+export function nextStickyBarHidden({scrollTop=0,lastTop=0,hidden=false,accum=0,maxScroll=Infinity,hideAfter=48,showAfter=14,topZone=16}={}){
+ const limit=Math.max(0,maxScroll),top=Math.max(0,Math.min(scrollTop,limit)),prev=Math.max(0,Math.min(lastTop,limit));
+ if(top<=topZone)return {hidden:false,accum:0,lastTop:top};
+ const dy=top-prev;
+ if(dy>0){
+  if(hidden)return {hidden:true,accum:0,lastTop:top};
+  const nextAccum=accum>0?accum+dy:dy;
+  return nextAccum>=hideAfter?{hidden:true,accum:0,lastTop:top}:{hidden:false,accum:nextAccum,lastTop:top};
+ }
+ if(dy<0){
+  if(!hidden)return {hidden:false,accum:0,lastTop:top};
+  const nextAccum=accum<0?accum+dy:dy;
+  return nextAccum<=-showAfter?{hidden:false,accum:0,lastTop:top}:{hidden:true,accum:nextAccum,lastTop:top};
+ }
+ return {hidden,accum,lastTop:top};
+}
