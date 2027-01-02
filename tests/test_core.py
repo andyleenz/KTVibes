@@ -6,6 +6,7 @@ import tempfile
 import time
 import unittest
 import unittest.mock
+from unittest.mock import patch
 from ktvibes.lyrics import parse_lrc
 from ktvibes.youtube import is_music, parse_title
 from ktvibes.queue import State
@@ -1245,3 +1246,503 @@ class MusicEndTest(unittest.TestCase):
             self.stem(folder, 5, 4)
             (Path(folder) / "vocals.opus").write_bytes(b"not audio")
             self.assertIsNone(stems.song_end(Path(folder)))
+
+
+class YouTubeResilienceTests(unittest.TestCase):
+    def setUp(self):
+        from ktvibes import youtube
+        youtube._search_cache.clear()
+        youtube._recent_info.clear()
+        youtube._rate_limited_until = 0.0
+
+    def tearDown(self):
+        from ktvibes import youtube
+        youtube._search_cache.clear()
+        youtube._recent_info.clear()
+        youtube._rate_limited_until = 0.0
+
+    @staticmethod
+    def _fake_yt_dlp(extract_fn, process_fn=None, error_cls=None):
+        import types
+        err = error_cls or type("YoutubeDLError", (Exception,), {})
+        dl_err = type("DownloadError", (err,), {})
+
+        class FakeYDL:
+            def __init__(self, options):
+                self.options = options
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def extract_info(self, url, download=True):
+                return extract_fn(self.options, url, download)
+
+            def process_ie_result(self, info, download=True):
+                return process_fn(self.options, info, download)
+
+            @staticmethod
+            def sanitize_info(info, remove_private_keys=False):
+                return {k: v for k, v in info.items() if not (remove_private_keys and k.startswith("__"))}
+
+        mod = types.SimpleNamespace(YoutubeDL=FakeYDL, utils=types.SimpleNamespace(YoutubeDLError=err, DownloadError=dl_err))
+        return mod, dl_err
+
+    def test_download_and_video_share_single_extraction(self):
+        import subprocess
+        from ktvibes import youtube
+        extracts, processed = [], []
+
+        def extract_fn(opts, url, download):
+            extracts.append((url, opts["format"]))
+            return {
+                "id": "dQw4w9WgXcQ",
+                "title": "Test Song",
+                "duration": 212,
+                "__private": "drop-me",
+                "formats": [{"format_id": "140", "url": "https://example.invalid/a.m4a"}],
+            }
+
+        def process_fn(opts, info, download):
+            processed.append((info, download, opts["outtmpl"]))
+            Path(opts["outtmpl"]).write_bytes(b"video-data")
+
+        def fake_ffmpeg(cmd, check, capture_output):
+            Path(cmd[-1]).write_bytes(b"remuxed")
+            return subprocess.CompletedProcess(cmd, 0)
+
+        fake_mod, _ = self._fake_yt_dlp(extract_fn, process_fn)
+        with tempfile.TemporaryDirectory() as temp, \
+             patch.object(youtube, "_yt_dlp", return_value=fake_mod), \
+             patch.object(youtube.subprocess, "run", side_effect=fake_ffmpeg):
+            folder = Path(temp)
+            meta = youtube.download("dQw4w9WgXcQ", folder)
+            youtube.download_video("dQw4w9WgXcQ", folder)
+            self.assertEqual(meta, {"duration": 212, "source_title": "Test Song"})
+            self.assertEqual(len(extracts), 1)
+            self.assertEqual(len(processed), 1)
+            self.assertTrue(processed[0][1])
+            self.assertNotIn("__private", processed[0][0])
+            self.assertEqual((folder / "video.mp4").read_bytes(), b"remuxed")
+            self.assertFalse((folder / "video-source.mp4").exists())
+            self.assertFalse((folder / "video.tmp.mp4").exists())
+
+    def test_download_video_falls_back_on_transient_error_and_stops_on_fatal(self):
+        import subprocess
+        from ktvibes import youtube
+
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            extracts = []
+
+            def extract_fn(opts, url, download):
+                extracts.append(url)
+                Path(opts["outtmpl"]).write_bytes(b"fresh")
+                return {"id": "dQw4w9WgXcQ"}
+
+            def fail_403(opts, info, download):
+                Path(opts["outtmpl"]).write_bytes(b"partial")
+                raise dl_err("HTTP Error 403: Forbidden")
+
+            fake_mod, dl_err = self._fake_yt_dlp(extract_fn, fail_403)
+            with patch.object(youtube, "_yt_dlp", return_value=fake_mod), \
+                 patch.object(youtube.time, "sleep") as sleep, \
+                 patch.object(youtube.subprocess, "run", side_effect=lambda cmd, **k: (Path(cmd[-1]).write_bytes(b"ok"), subprocess.CompletedProcess(cmd, 0))[1]):
+                youtube._remember_info("dQw4w9WgXcQ", {"id": "dQw4w9WgXcQ", "formats": [{"format_id": "136"}]}, fake_mod)
+                youtube.download_video("dQw4w9WgXcQ", folder)
+            self.assertEqual(len(extracts), 1)
+            sleep.assert_called_once_with(3)
+
+            for message in ("Requested format is not available", "Sign in to confirm you're not a bot"):
+                extracts.clear()
+                def fail_fatal(opts, info, download, msg=message):
+                    raise dl_err(msg)
+                fatal_mod, dl_err = self._fake_yt_dlp(extract_fn, fail_fatal)
+                with patch.object(youtube, "_yt_dlp", return_value=fatal_mod):
+                    youtube._remember_info("dQw4w9WgXcQ", {"id": "dQw4w9WgXcQ", "formats": [{"format_id": "136"}]}, fatal_mod)
+                    with self.assertRaises(dl_err):
+                        youtube.download_video("dQw4w9WgXcQ", folder)
+                self.assertEqual(extracts, [])
+
+    def test_download_video_cleans_temp_files_on_ffmpeg_failure(self):
+        import subprocess
+        from ktvibes import youtube
+
+        def extract_fn(opts, url, download):
+            Path(opts["outtmpl"]).write_bytes(b"source")
+            return {"id": "dQw4w9WgXcQ"}
+
+        def broken_ffmpeg(cmd, check, capture_output):
+            Path(cmd[-1]).write_bytes(b"partial-tmp")
+            raise subprocess.CalledProcessError(1, cmd)
+
+        fake_mod, _ = self._fake_yt_dlp(extract_fn)
+        with tempfile.TemporaryDirectory() as temp, \
+             patch.object(youtube, "_yt_dlp", return_value=fake_mod), \
+             patch.object(youtube.subprocess, "run", side_effect=broken_ffmpeg):
+            folder = Path(temp)
+            with self.assertRaises(subprocess.CalledProcessError):
+                youtube.download_video("dQw4w9WgXcQ", folder)
+            self.assertFalse((folder / "video-source.mp4").exists())
+            self.assertFalse((folder / "video.tmp.mp4").exists())
+
+    def test_search_caches_normalized_query_and_clones_results(self):
+        from ktvibes import youtube
+        calls = []
+
+        def extract_fn(opts, url, download):
+            calls.append((url, opts["playlist_items"]))
+            return {"entries": [{"id": "dQw4w9WgXcQ", "title": "IU - Blueming", "channel": "IU", "duration": 220}]}
+
+        fake_mod, _ = self._fake_yt_dlp(extract_fn)
+        with patch.object(youtube, "_yt_dlp", return_value=fake_mod):
+            first = youtube.search("  IU  ", 0)
+            first[0]["cached"] = True
+            first[0]["parsed"]["title"] = "mutated"
+            second = youtube.search("iu", 0)
+            self.assertEqual(len(calls), 1)
+            self.assertNotIn("cached", second[0])
+            self.assertEqual(second[0]["parsed"]["title"], "Blueming")
+            youtube.search("iu", 1)
+            youtube.search("bts", 0)
+            self.assertEqual(len(calls), 3)
+
+    def test_cookies_file_and_rate_limit_messages(self):
+        from ktvibes import youtube
+        with patch.dict("os.environ", {"KTVIBES_COOKIES_FILE": "C:/cookies.txt", "KTVIBES_COOKIES_FROM_BROWSER": "firefox"}):
+            opts = youtube.base_options()
+            self.assertEqual(opts["cookiefile"], "C:/cookies.txt")
+            self.assertNotIn("cookiesfrombrowser", opts)
+
+        rate_err = Exception("ERROR: HTTP Error 429: Too Many Requests")
+        bot_err = Exception("ERROR: Sign in to confirm you're not a bot")
+        self.assertTrue(youtube.is_rate_limited(rate_err))
+        self.assertTrue(youtube.is_rate_limited(bot_err))
+        self.assertFalse(youtube.is_rate_limited(Exception("HTTP Error 403")))
+        self.assertEqual(youtube.explain(rate_err), youtube.RATE_HELP)
+        self.assertEqual(youtube.explain(bot_err), youtube.BOT_HELP)
+
+        attempts = []
+        def always_429(opts, url, download):
+            attempts.append(url)
+            raise dl_err("HTTP Error 429: Too Many Requests")
+        fake_mod, dl_err = self._fake_yt_dlp(always_429)
+        with patch.object(youtube, "_yt_dlp", return_value=fake_mod), patch.object(youtube.time, "sleep") as sleep:
+            with self.assertRaises(dl_err):
+                youtube._extract({}, "dQw4w9WgXcQ")
+        self.assertEqual(len(attempts), 1)
+        sleep.assert_not_called()
+
+
+class YouTubeAutoUpdateTests(unittest.TestCase):
+    @staticmethod
+    def _wheel(files: dict[str, str]) -> tuple[bytes, str]:
+        import hashlib
+        import io
+        import zipfile
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            for name, content in files.items():
+                zf.writestr(name, content)
+        raw = buf.getvalue()
+        return raw, hashlib.sha256(raw).hexdigest()
+
+    @staticmethod
+    def _pypi_payload(package: str, version: str, filename: str, url: str, sha256: str, requires_dist=None) -> bytes:
+        return json.dumps({
+            "info": {"version": version, "requires_dist": requires_dist or []},
+            "urls": [{
+                "packagetype": "bdist_wheel",
+                "filename": filename,
+                "url": url,
+                "yanked": False,
+                "digests": {"sha256": sha256},
+            }],
+        }).encode("utf-8")
+
+    def test_auto_update_installs_newer_wheel_and_respects_daily_throttle(self):
+        from ktvibes import youtube
+        yt_whl, yt_sha = self._wheel({"yt_dlp/__init__.py": "__version__ = '2026.03.10'\n"})
+        ejs_whl, ejs_sha = self._wheel({"yt_dlp_ejs/__init__.py": "__version__ = '0.9.1'\n"})
+        fetched = []
+        current_version = ["2026.03.10"]
+
+        def fake_fetch(url, timeout):
+            fetched.append(url)
+            if url == "https://pypi.org/pypi/yt-dlp/json":
+                return self._pypi_payload(
+                    "yt-dlp", current_version[0],
+                    f"yt_dlp-{current_version[0]}-py3-none-any.whl",
+                    "https://files.invalid/yt_dlp.whl", yt_sha,
+                    requires_dist=["yt-dlp-ejs==0.9.1; extra == 'default'"],
+                )
+            if url == "https://pypi.org/pypi/yt-dlp-ejs/0.9.1/json":
+                return self._pypi_payload(
+                    "yt-dlp-ejs", "0.9.1", "yt_dlp_ejs-0.9.1-py3-none-any.whl",
+                    "https://files.invalid/ejs.whl", ejs_sha,
+                )
+            if url == "https://files.invalid/yt_dlp.whl":
+                return yt_whl
+            if url == "https://files.invalid/ejs.whl":
+                return ejs_whl
+            raise AssertionError(f"Unexpected URL {url}")
+
+        with tempfile.TemporaryDirectory() as temp, \
+             patch.object(youtube, "_bundled_version", return_value=((2026, 3, 4), 0)), \
+             patch.object(youtube, "_fetch_bytes", side_effect=fake_fetch):
+            cache = Path(temp)
+            self.assertTrue(youtube.auto_update(cache, force=True))
+            self.assertTrue((cache / "yt-dlp" / "pkg-2026.03.10" / "yt_dlp" / "__init__.py").is_file())
+            self.assertTrue((cache / "yt-dlp" / "pkg-2026.03.10" / "yt_dlp_ejs" / "__init__.py").is_file())
+            state = json.loads((cache / "yt-dlp" / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual((state["version"], state["dir"]), ("2026.03.10", "pkg-2026.03.10"))
+
+            fetched.clear()
+            with patch.dict("os.environ", {"KTVIBES_AUTO_UPDATE_YTDLP": "1"}):
+                self.assertFalse(youtube.auto_update(cache))
+            self.assertEqual(fetched, [])
+
+            # Leading-zero equivalence ("2026.3.10" == "2026.03.10") and pre-release rejection.
+            for ver in ("2026.3.10", "2026.4.1rc1"):
+                current_version[0] = ver
+                fetched.clear()
+                self.assertFalse(youtube.auto_update(cache, force=True))
+                state = json.loads((cache / "yt-dlp" / "state.json").read_text(encoding="utf-8"))
+                self.assertEqual(state["dir"], "pkg-2026.03.10")
+
+    def test_auto_update_rejects_bad_sha256_and_zip_slip(self):
+        from ktvibes import youtube
+        good_whl, good_sha = self._wheel({"yt_dlp/__init__.py": "ok = True\n"})
+        slip_whl, slip_sha = self._wheel({"../evil.py": "boom", "yt_dlp/__init__.py": "ok = True\n"})
+
+        for raw, sha in ((good_whl, "0" * 64), (slip_whl, slip_sha)):
+            def fake_fetch(url, timeout, body=raw, digest=sha):
+                if url == "https://pypi.org/pypi/yt-dlp/json":
+                    return self._pypi_payload("yt-dlp", "2026.12.20", "yt_dlp-2026.12.20-py3-none-any.whl", "https://files.invalid/w.whl", digest)
+                return body
+
+            with tempfile.TemporaryDirectory() as temp, \
+                 patch.object(youtube, "_bundled_version", return_value=((2026, 12, 12), 0)), \
+                 patch.object(youtube, "_fetch_bytes", side_effect=fake_fetch):
+                cache = Path(temp)
+                with self.assertRaises(ValueError):
+                    youtube.auto_update(cache, force=True)
+                self.assertFalse((cache / "yt-dlp" / "state.json").exists())
+                self.assertEqual(list((cache / "yt-dlp").glob("pkg-*")), [])
+                self.assertFalse((cache / "yt-dlp" / "evil.py").exists())
+
+    def test_sidecar_retired_when_bundled_catches_up_or_disabled(self):
+        from ktvibes import youtube
+        with tempfile.TemporaryDirectory() as temp:
+            cache = Path(temp)
+            root = cache / "yt-dlp"
+            stale = root / "pkg-2026.12.12"
+            (stale / "yt_dlp").mkdir(parents=True)
+            (stale / "yt_dlp" / "__init__.py").write_text("", encoding="utf-8")
+            (root / "state.json").write_text(json.dumps({"checked": time.time(), "version": "2026.12.12", "dir": "pkg-2026.12.12"}), encoding="utf-8")
+
+            with patch.object(youtube, "_bundled_version", return_value=((2026, 12, 12), 0)):
+                self.assertIsNone(youtube._active_sidecar_dir(cache))
+                with patch.dict("os.environ", {"KTVIBES_AUTO_UPDATE_YTDLP": "1"}), \
+                     patch.object(youtube, "_fetch_bytes", side_effect=AssertionError("should be throttled")):
+                    self.assertFalse(youtube.auto_update(cache))
+                self.assertFalse(stale.exists())
+
+            with patch.dict("os.environ", {"KTVIBES_AUTO_UPDATE_YTDLP": "0"}), \
+                 patch.object(youtube, "_fetch_bytes", side_effect=AssertionError("should be disabled")):
+                self.assertFalse(youtube.auto_update_enabled())
+                self.assertFalse(youtube.auto_update(cache))
+
+
+class LookaheadWorkerTests(unittest.IsolatedAsyncioTestCase):
+    @staticmethod
+    async def _until(predicate, timeout=5.0):
+        async with asyncio.timeout(timeout):
+            while not predicate():
+                await asyncio.sleep(0.01)
+
+    @staticmethod
+    def _setup_fake_prep(downloaded: list[str], separate_delay: float = 0.0):
+        from types import SimpleNamespace
+
+        def download(video_id, folder, progress=None):
+            downloaded.append(video_id)
+            (folder / "audio.m4a").touch()
+            return {"duration": 100, "source_title": video_id}
+
+        def separate(source, folder, progress=None):
+            if separate_delay:
+                time.sleep(separate_delay)
+            for name in ("vocals", "no_vocals"):
+                (folder / f"{name}.opus").touch()
+            return 0.1, 1.0
+
+        async def no_lyrics(*args):
+            return {"raw": "", "lines": []}
+
+        return download, separate, no_lyrics, SimpleNamespace(duration=100.0)
+
+    async def test_lookahead_cap_prepares_front_window_and_wakes_on_reorder(self):
+        from ktvibes import worker
+        state = State()
+        state.video_download = "off"
+        downloaded = []
+        download, separate, no_lyrics, info = self._setup_fake_prep(downloaded)
+        with tempfile.TemporaryDirectory() as temp, \
+             patch.object(worker, "warm_models"), \
+             patch.object(worker, "warm_ytdlp"), \
+             patch.object(worker, "LOOKAHEAD", 3), \
+             patch.object(worker, "COOLDOWN_MIN", 0.0), \
+             patch.object(worker.youtube, "download", side_effect=download), \
+             patch.object(worker, "separate", side_effect=separate), \
+             patch.object(worker.stems, "song_end", return_value=99.0), \
+             patch.object(worker.sf, "info", return_value=info), \
+             patch.object(worker.lyrics, "fetch", side_effect=no_lyrics):
+            items = [await state.add(f"{n:011d}", "A", f"Song {n}") for n in range(7)]
+            task = asyncio.create_task(worker.run(state, Path(temp)))
+            try:
+                await self._until(lambda: state.current is items[0] and all(items[i]["status"] == "ready" for i in (1, 2, 3)))
+                await asyncio.sleep(0.05)
+                self.assertEqual(downloaded, [f"{n:011d}" for n in range(4)])
+                self.assertEqual([items[i]["status"] for i in (4, 5, 6)], ["queued", "queued", "queued"])
+
+                # Drag song #6 up into slot #2 (index 1 of upcoming): worker wakes and prepares it right away.
+                order = [items[1]["key"], items[6]["key"], items[2]["key"], items[3]["key"], items[4]["key"], items[5]["key"]]
+                await state.control({"action": "reorder", "keys": order})
+                await self._until(lambda: items[6]["status"] == "ready")
+                await asyncio.sleep(0.05)
+                self.assertEqual(downloaded[-1], items[6]["id"])
+                self.assertEqual([items[i]["status"] for i in (4, 5)], ["queued", "queued"])
+            finally:
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+
+    async def test_add_next_wakes_worker_for_song_outside_lookahead(self):
+        from ktvibes import worker
+        state = State()
+        state.video_download = "off"
+        downloaded = []
+        download, separate, no_lyrics, info = self._setup_fake_prep(downloaded)
+        with tempfile.TemporaryDirectory() as temp, \
+             patch.object(worker, "warm_models"), \
+             patch.object(worker, "warm_ytdlp"), \
+             patch.object(worker, "LOOKAHEAD", 2), \
+             patch.object(worker, "COOLDOWN_MIN", 0.0), \
+             patch.object(worker.youtube, "download", side_effect=download), \
+             patch.object(worker, "separate", side_effect=separate), \
+             patch.object(worker.stems, "song_end", return_value=99.0), \
+             patch.object(worker.sf, "info", return_value=info), \
+             patch.object(worker.lyrics, "fetch", side_effect=no_lyrics):
+            items = [await state.add(f"{n:011d}", "A", f"Song {n}") for n in range(5)]
+            task = asyncio.create_task(worker.run(state, Path(temp)))
+            try:
+                await self._until(lambda: state.current is items[0] and items[1]["status"] == "ready" and items[2]["status"] == "ready")
+                await asyncio.sleep(0.05)
+                self.assertEqual([items[3]["status"], items[4]["status"]], ["queued", "queued"])
+                await state.add_next(items[4]["id"], "A", "Song 4")
+                await self._until(lambda: items[4]["status"] == "ready")
+                self.assertEqual(items[3]["status"], "queued")
+            finally:
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+
+    async def test_adaptive_cooldown_skips_when_unbuffered_or_elapsed_and_wakes_on_skip(self):
+        from ktvibes import worker
+        state = State()
+        state.video_download = "off"
+        downloaded = []
+        download, separate, no_lyrics, info = self._setup_fake_prep(downloaded)
+        with tempfile.TemporaryDirectory() as temp, \
+             patch.object(worker, "warm_models"), \
+             patch.object(worker, "warm_ytdlp"), \
+             patch.object(worker, "LOOKAHEAD", 5), \
+             patch.object(worker, "COOLDOWN_MIN", 5.0), \
+             patch.object(worker, "COOLDOWN_JITTER", 0.0), \
+             patch.object(worker.youtube, "download", side_effect=download), \
+             patch.object(worker, "separate", side_effect=separate), \
+             patch.object(worker.stems, "song_end", return_value=99.0), \
+             patch.object(worker.sf, "info", return_value=info), \
+             patch.object(worker.lyrics, "fetch", side_effect=no_lyrics):
+            items = [await state.add(f"{n:011d}", "A", f"Song {n}") for n in range(3)]
+            task = asyncio.create_task(worker.run(state, Path(temp)))
+            try:
+                # Song 0 (empty stage) and song 1 (no buffered ready song yet) download immediately.
+                await self._until(lambda: state.current is items[0] and items[1]["status"] == "ready", timeout=2.0)
+                await asyncio.sleep(0.15)
+                # Song 2 waits because stage is occupied and song 1 is ready.
+                self.assertEqual(downloaded, [items[0]["id"], items[1]["id"]])
+                self.assertEqual(items[2]["status"], "queued")
+
+                # Skipping consumes the last ready song, waking the worker immediately before the 5s cooldown expires.
+                await state.control({"action": "skip"})
+                await self._until(lambda: items[2]["status"] == "ready", timeout=2.0)
+                self.assertEqual(downloaded, [items[0]["id"], items[1]["id"], items[2]["id"]])
+            finally:
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+
+        # When separation already took longer than COOLDOWN_MIN, the next song starts with no extra wait_for pause.
+        state2 = State()
+        state2.video_download = "off"
+        downloaded2 = []
+        download2, separate2, no_lyrics2, info2 = self._setup_fake_prep(downloaded2, separate_delay=0.12)
+        with tempfile.TemporaryDirectory() as temp, \
+             patch.object(worker, "warm_models"), \
+             patch.object(worker, "warm_ytdlp"), \
+             patch.object(worker, "LOOKAHEAD", 5), \
+             patch.object(worker, "COOLDOWN_MIN", 0.05), \
+             patch.object(worker, "COOLDOWN_JITTER", 0.0), \
+             patch.object(worker.youtube, "download", side_effect=download2), \
+             patch.object(worker, "separate", side_effect=separate2), \
+             patch.object(worker.stems, "song_end", return_value=99.0), \
+             patch.object(worker.sf, "info", return_value=info2), \
+             patch.object(worker.lyrics, "fetch", side_effect=no_lyrics2):
+            items2 = [await state2.add(f"{n:011d}", "A", f"Song {n}") for n in range(3)]
+            task2 = asyncio.create_task(worker.run(state2, Path(temp)))
+            try:
+                await self._until(lambda: state2.current is items2[0] and items2[1]["status"] == "ready" and items2[2]["status"] == "ready", timeout=3.0)
+                self.assertEqual(downloaded2, [items2[0]["id"], items2[1]["id"], items2[2]["id"]])
+            finally:
+                task2.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task2
+
+    async def test_cached_songs_bypass_cooldown_and_lookahead_cap(self):
+        from ktvibes import worker
+        state = State()
+        state.video_download = "off"
+        downloaded = []
+        download, separate, no_lyrics, info = self._setup_fake_prep(downloaded)
+        with tempfile.TemporaryDirectory() as temp, \
+             patch.object(worker, "warm_models"), \
+             patch.object(worker, "warm_ytdlp"), \
+             patch.object(worker, "LOOKAHEAD", 2), \
+             patch.object(worker, "COOLDOWN_MIN", 5.0), \
+             patch.object(worker, "COOLDOWN_JITTER", 0.0), \
+             patch.object(worker.youtube, "download", side_effect=download), \
+             patch.object(worker, "separate", side_effect=separate), \
+             patch.object(worker.stems, "song_end", return_value=99.0), \
+             patch.object(worker.sf, "info", return_value=info), \
+             patch.object(worker.lyrics, "fetch", side_effect=no_lyrics):
+            cache = Path(temp)
+            items = [await state.add(f"{n:011d}", "A", f"Song {n}") for n in range(5)]
+            # Song 3 (beyond LOOKAHEAD=2) already has cached audio on disk; Song 4 does not.
+            (cache / items[3]["id"]).mkdir()
+            (cache / items[3]["id"] / "audio.m4a").touch()
+            task = asyncio.create_task(worker.run(state, cache))
+            try:
+                # Songs 0 & 1 prepare immediately; Song 2 waits on cooldown, so cached Song 3 runs immediately!
+                await self._until(lambda: state.current is items[0] and items[1]["status"] == "ready" and items[3]["status"] == "ready", timeout=2.0)
+                await asyncio.sleep(0.05)
+                self.assertEqual(downloaded, [items[0]["id"], items[1]["id"]])
+                self.assertEqual(items[2]["status"], "queued")
+                self.assertEqual(items[4]["status"], "queued")
+            finally:
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task

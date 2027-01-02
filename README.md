@@ -148,7 +148,10 @@ Songs cached as FLAC by older versions are converted to the smaller format the n
 | `KTVIBES_PORT` | `8765` | Server port. Unset, KTVibes moves to the next free port when another program uses 8765 (not when `KTVIBES_REMOTE_URL` is set, since the QR code shows that address as given) |
 | `KTVIBES_REMOTE_URL` | detected | Address in the QR code. Set it if detection picks the wrong network, e.g. with a VPN: `http://<pc-ip>:8765` (the QR code adds `/remote`) |
 | `KTVIBES_CACHE` | `./cache` | Where songs are stored, roughly 30 to 70 MB each, mostly video. The desktop apps use [their own folders](#desktop-apps) |
-| `KTVIBES_COOKIES_FROM_BROWSER` | unset | If songs fail with "Sign in to confirm you're not a bot", set this to a browser you're signed in to YouTube with (`chrome`, `firefox`, `edge`, `safari`…), and KTVibes uses its YouTube cookies |
+| `KTVIBES_COOKIES_FROM_BROWSER` | unset | If songs fail with "Sign in to confirm you're not a bot", set this to a browser signed in to YouTube (`firefox` is recommended, ideally with a secondary account). Chrome/Edge on Windows may block cookie reads |
+| `KTVIBES_COOKIES_FILE` | unset | Path to a Netscape-format `cookies.txt` file for YouTube; useful on Windows when Chrome blocks cookie reads. Takes precedence over `KTVIBES_COOKIES_FROM_BROWSER` |
+| `KTVIBES_LOOKAHEAD` | `5` | How many upcoming songs are prepared ahead of the stage; later songs wait until they move into the front window |
+| `KTVIBES_AUTO_UPDATE_YTDLP` | `1` | Set to `0` to disable daily verified `yt-dlp` updates in `<cache>/yt-dlp` and always use the locked version |
 | `KTVIBES_VIDEO_HEIGHT` | `720` | Highest music video resolution to download, e.g. `1080` (about twice the size) |
 | `KTVIBES_OPEN_BROWSER` | unset | Set to `1` to open the TV page in the default browser when KTVibes starts. The desktop apps do this |
 

@@ -2,12 +2,18 @@ import asyncio
 import hashlib
 import json
 import logging
+import os
+import random
 import time
 from pathlib import Path
 import soundfile as sf
 from . import align, guides, songbook, stems, youtube, lyrics
 
 log = logging.getLogger(__name__)
+LOOKAHEAD = max(1, int(os.environ.get("KTVIBES_LOOKAHEAD", 5)))
+COOLDOWN_MIN = float(os.environ.get("KTVIBES_DOWNLOAD_COOLDOWN", 12))
+COOLDOWN_JITTER = 6.0
+RATE_LIMIT_COOLDOWN = 15.0
 TIMING_VERSION = 11  # bump when alignment changes, so cached timing is rebuilt
 GUIDES_VERSION = 1  # bump when guide output changes: cached timing keeps, and only the guides are redone
 # (Korean romanization keeps a reading it already has, so changing it needs a TIMING_VERSION bump.)
@@ -105,6 +111,30 @@ class Removed(Exception):
 # Video downloads still running, by video id: a song queued again reuses its download instead of starting a second.
 videos = {}
 
+def cooldown_seconds() -> float:
+    return random.uniform(COOLDOWN_MIN, COOLDOWN_MIN + COOLDOWN_JITTER) if COOLDOWN_MIN > 0 else 0.0
+
+def next_to_prepare(state, limit: int | None = None, *, cache: Path | None = None, local_only: bool = False) -> dict | None:
+    if local_only:
+        if cache is None:
+            return None
+        return next((i for i in state.upcoming if i["status"] == "queued" and not needs_audio_download(cache / i["id"])), None)
+    window = [i for i in state.upcoming if i["status"] != "error"][:LOOKAHEAD if limit is None else limit]
+    item = next((i for i in window if i["status"] == "queued"), None)
+    if item is not None or cache is None:
+        return item
+    return next((i for i in state.upcoming if i["status"] == "queued" and not needs_audio_download(cache / i["id"])), None)
+
+def needs_audio_download(folder: Path) -> bool:
+    return not stems.ready(folder) and not stems.prepared(folder) and not (folder / "audio.m4a").is_file()
+
+def warm_ytdlp(cache: Path):
+    """Check for a newer yt-dlp wheel once a day without blocking startup or failing offline."""
+    try:
+        youtube.auto_update(cache)
+    except Exception:
+        log.exception("Could not check for a yt-dlp update")
+
 def warm_models():
     """Both models take seconds to load; load them while the server starts, not when the first song is queued."""
     from . import separate as separation
@@ -125,12 +155,14 @@ async def add_video(state, item, folder: Path, video):
     await state.broadcast()
 
 async def run(state, cache: Path):
+    youtube.configure_cache(cache)
     background = set()  # video downloads and what follows them; they outlive their song's preparation, not the server
     try:
         await prepare(state, cache, background)
     finally:
         for task in list(background):
             task.cancel()
+        videos.clear()
 
 async def prepare(state, cache: Path, background: set):
     def start(work):
@@ -139,19 +171,41 @@ async def prepare(state, cache: Path, background: set):
         task.add_done_callback(background.discard)
         return task
     warming = asyncio.create_task(asyncio.to_thread(warm_models))  # noqa: F841 (held so the task isn't collected)
+    updating = asyncio.create_task(asyncio.to_thread(warm_ytdlp, cache))  # noqa: F841 (held so the task isn't collected)
+    next_download_at = 0.0
+    rate_limited_until = 0.0
     one_video = asyncio.Semaphore(1)
     async def next_video(video_id, folder):
         # One at a time, so videos for a long queue don't crowd out the audio the next song needs.
         async with one_video:
+            if not youtube.has_cached_info(video_id):
+                wait = youtube.rate_limited_until() - time.monotonic()
+                if wait > 0:
+                    await asyncio.sleep(wait)
             if state.queued(video_id) and state.video_download == "on":  # either may have changed during the wait
                 return await asyncio.to_thread(fetch_video, video_id, folder)
     while True:
         state.wake.clear()
-        item = next((i for i in state.upcoming if i["status"] == "queued"), None)
+        item = next_to_prepare(state, cache=cache)
         if item is None:
             await state.wake.wait()
             continue
         folder = cache / item["id"]
+        if needs_audio_download(folder):
+            now = time.monotonic()
+            buffered = state.current is not None and any(i["status"] == "ready" for i in state.upcoming)
+            deadline = max(rate_limited_until, youtube.rate_limited_until(), next_download_at if buffered else 0.0)
+            if deadline > now:
+                cached_item = next_to_prepare(state, cache=cache, local_only=True)
+                if cached_item is not None:
+                    item = cached_item
+                    folder = cache / item["id"]
+                else:
+                    try:
+                        await asyncio.wait_for(state.wake.wait(), timeout=deadline - now)
+                    except TimeoutError:
+                        pass
+                    continue
         def check():
             # A removed song stops holding up the queue; a download already running finishes on its own.
             if item is not state.current and item not in state.upcoming:
@@ -163,12 +217,19 @@ async def prepare(state, cache: Path, background: set):
             meta = songbook.read(meta_path) or {}
             identity = [item["artist"], item["title"]]
             same = meta.get("lyrics_identity") == identity
-            # The (larger, optional) video downloads alongside, and may land after the song has started.
-            if state.video_download == "on" and not (folder / "video.mp4").is_file():
-                video = videos.get(item["id"])
-                if video is None or video.done():
-                    video = videos[item["id"]] = start(next_video(item["id"], folder))
-                start(add_video(state, item, folder, video))
+            video_started = False
+            def start_video():
+                # Launched after audio extraction so video reuses its cached stream info and leaves audio full bandwidth.
+                nonlocal video_started
+                if video_started:
+                    return
+                video_started = True
+                if state.video_download == "on" and not (folder / "video.mp4").is_file():
+                    video = videos.get(item["id"])
+                    if video is None or video.done():
+                        video = videos[item["id"]] = start(next_video(item["id"], folder))
+                        video.add_done_callback(lambda t, vid=item["id"]: videos.pop(vid, None) if videos.get(vid) is t else None)
+                    start(add_video(state, item, folder, video))
             if not stems.ready(folder):
                 # Songs cached as WAV or FLAC convert in seconds instead of separating again.
                 gain = await asyncio.to_thread(stems.migrate, folder, meta.get("stem_gain"))
@@ -176,8 +237,16 @@ async def prepare(state, cache: Path, background: set):
                     if not (folder / "audio.m4a").is_file():
                         item["status"], item["step"], item["progress"] = "downloading", "audio", 0.0
                         await state.broadcast()
-                        meta.update(await asyncio.to_thread(youtube.download, item["id"], folder, reporter(state, item, "audio")))
+                        try:
+                            meta.update(await asyncio.to_thread(youtube.download, item["id"], folder, reporter(state, item, "audio")))
+                        except Exception as exc:
+                            next_download_at = time.monotonic() + cooldown_seconds()
+                            if youtube.is_rate_limited(exc):
+                                rate_limited_until = time.monotonic() + RATE_LIMIT_COOLDOWN
+                            raise
+                        next_download_at = time.monotonic() + cooldown_seconds()
                         check()
+                    start_video()
                     # On a first play YouTube already knows the title and approximate duration.
                     # Leave existing lyric caches alone and wait for the stems if duration is unknown.
                     if not same and meta.get("duration"):
@@ -187,6 +256,7 @@ async def prepare(state, cache: Path, background: set):
                     meta["separation_seconds"], gain = await asyncio.to_thread(separate, folder / "audio.m4a", folder, reporter(state, item, "vocals"))
                 meta["stem_gain"] = gain
                 save_meta(folder, meta)  # the gain must survive even if a later step fails
+            start_video()
             check()
             item["duration"] = sf.info(stems.path(folder, "no_vocals")).duration
             # Where the song stops, before any trailing silence: Classic scores it there. Remembered per stem

@@ -261,7 +261,7 @@ function showQueue(before){
  for(const [index,item] of state.upcoming.entries()){
   const row=$('queue').querySelector(`[data-key="${item.key}"]`);if(!row)continue;
   row.querySelector('.status').textContent=statusText(item);row.querySelector('.status-ko').textContent=statusKo(item,index);row.querySelector('.prepbar')?.style.setProperty('--p',item.progress||0);
-  const ring=row.querySelector('.ring');if(ring){ring.style.setProperty('--p',item.progress||0);ring.classList.toggle('busy',!item.progress&&item.status!=='ready');}
+  const ring=row.querySelector('.ring');if(ring){ring.style.setProperty('--p',item.progress||0);ring.classList.toggle('busy',!item.progress&&item.status!=='ready'&&item.status!=='queued');}
  }
 }
 // An empty queue invites the next song, with a button straight to the search box.
@@ -425,7 +425,7 @@ function markQueued(){
 function markRow(row){
  const at=placed.get(row.dataset.id),[,text,add,tag]=row.children,sub=text.lastChild;
  add.hidden=!!at;tag.hidden=!at;tag.textContent=at?(at.n?`#${at.n} in queue`:'Singing'):'';
- if(at&&at.item.status!=='ready'){sub.replaceChildren(el('em',at.item.status==='error'?'Error preparing':'Preparing'));}
+ if(at&&at.item.status!=='ready'){sub.replaceChildren(el('em',at.item.status==='error'?'Error preparing':at.item.status==='queued'?'Waiting':'Preparing'));}
  else if(sub.textContent!==row.plain)sub.textContent=row.plain;
 }
 function songSheet(song,queue){
