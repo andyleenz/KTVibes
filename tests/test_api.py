@@ -146,10 +146,15 @@ class APITests(unittest.TestCase):
         (folder / 'video.mp4').touch()
         self.main.state.played = {video_id: 1.0}
         sent = []
+        standby_sent = []
         player = Mock()
         player.send_json = AsyncMock(side_effect=lambda msg: sent.append(msg))
+        standby = Mock()
+        standby.send_json = AsyncMock(side_effect=lambda msg: standby_sent.append(msg))
+        bg_task = Mock()
+        bg_task.done.return_value = False
         self.main.state.player = player
-        self.main.state.clients = {player: 'tv'}
+        self.main.state.clients = {player: 'tv', standby: 'tv'}
         real_rmtree = shutil.rmtree
         calls = [0]
 
@@ -159,12 +164,16 @@ class APITests(unittest.TestCase):
                 raise PermissionError('file in use')
             real_rmtree(path)
 
-        with patch('ktvibes.main.shutil.rmtree', side_effect=flaky_rmtree), \
+        with patch.dict(self.main.worker.videos, {video_id: bg_task}), \
+             patch('ktvibes.main.shutil.rmtree', side_effect=flaky_rmtree), \
              patch('ktvibes.main.asyncio.sleep', new=AsyncMock()):
             response = self.client.delete(f'/api/songs/{video_id}')
         self.assertEqual(response.status_code, 200)
         self.assertEqual(calls[0], 3)
+        bg_task.cancel.assert_called_once()
+        self.assertNotIn(video_id, self.main.worker.videos)
         self.assertIn({'type': 'deleted', 'id': video_id}, sent)
+        self.assertIn({'type': 'deleted', 'id': video_id}, standby_sent)
         self.assertFalse(folder.exists())
         self.assertEqual(self.main.state.played, {})
         self.assertNotIn(video_id, self.main.deleting)

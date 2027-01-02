@@ -255,9 +255,16 @@ async def delete_song(video_id: str):
         raise HTTPException(409, "Remove it from the queue first")
     deleting.add(video_id)
     try:
-        # Release the TV's ambient <video> handle before deleting so Windows doesn't reject rmtree.
-        if state.player is not None:
-            await state.send(state.player, {"type": "deleted", "id": video_id})
+        # Cancel any lingering background video download so it cannot lock or recreate the folder.
+        bg_video = worker.videos.pop(video_id, None)
+        if bg_video is not None and not bg_video.done():
+            bg_video.cancel()
+        # Release every TV's ambient <video> handle (primary and standby tabs) so Windows doesn't reject rmtree.
+        tv_sockets = [ws for ws, role in list(state.clients.items()) if role == "tv"]
+        if state.player is not None and state.player not in tv_sockets:
+            tv_sockets.append(state.player)
+        for ws in tv_sockets:
+            await state.send(ws, {"type": "deleted", "id": video_id})
         if folder.is_symlink():
             folder.unlink()
         elif folder.is_dir():
