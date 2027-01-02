@@ -420,6 +420,19 @@ def echo(line: dict) -> bool:
     """A line wholly in brackets is a backing vocal ("(Caught in the undertow)"), often sung over the lead line."""
     return bool(ECHO.match(line.get("text") or ""))
 
+def is_standalone_echo(lines: list[dict], index: int, min_gap: float = 1.2) -> bool:
+    """True when a wholly parenthesized line sits in its own sequential LRC slot rather than overlapping a neighbor."""
+    line = lines[index]
+    if not echo(line) or line.get("split_echo"):
+        return False
+    prev_t = next((lines[j]["t"] for j in range(index - 1, -1, -1) if lines[j].get("text")), None)
+    next_t = next((lines[j]["t"] for j in range(index + 1, len(lines)) if lines[j].get("text")), None)
+    if prev_t is not None and line["t"] - prev_t < min_gap:
+        return False
+    if next_t is not None and next_t - line["t"] < min_gap:
+        return False
+    return True
+
 def split_echoes(lines: list[dict]) -> list[dict]:
     """Split a trailing multi-word or 3+ CJK/Hangul parenthesized backing vocal into its own echo line."""
     out: list[dict] = []
@@ -444,7 +457,7 @@ def split_echoes(lines: list[dict]) -> list[dict]:
         end_t = line_end(lines, index)
         echo_t = round(line["t"] + max(0.0, end_t - line["t"]) * (lead_w / (lead_w + inner_w)), 2)
         out.append({**line, "text": lead})
-        out.append({"t": echo_t, "text": bracket})
+        out.append({"t": echo_t, "text": bracket, "split_echo": True})
     return out
 
 def line_end(lines: list[dict], index: int, longest: float = 15) -> float:
@@ -471,12 +484,17 @@ def line_starts(lines: list[dict], lead: float = 0.3) -> list[dict]:
         units = line.get("units")
         first = units[0][1] if units else line["t"]
         backing = echo(line)
-        start = min(max(first - lead if units else first, 0 if backing else previous_end), first)
+        overlapping = backing and (
+            bool(line.get("split_echo"))
+            or not units
+            or (lead_index is not None and first < previous_end)
+        )
+        start = min(max(first - lead if units else first, 0 if overlapping else previous_end), first)
         line["start"] = previous_start = round(max(start, previous_start), 2)
         line.pop("over", None)
-        if backing and lead_index is not None:
+        if overlapping and lead_index is not None:
             line["over"] = lead_index
-        elif not backing:
+        else:
             lead_index, previous_end = index, units[-1][2] if units else line["t"]
     return lines
 
@@ -505,7 +523,10 @@ def time_units(lines: list[dict], energy, hop: float = 0.05) -> list[dict]:
             start = round(max(line["t"], prev[-1][2] - 0.3), 2) if prev else line["t"]
             natural = min(4.5, max(1.8, sum(weight(u) for u in units) * 0.35))
             audio_end = len(energy) * hop if len(energy) else start + natural
-            end = min(audio_end, max(min(next_boundary, start + natural + 1.0), start + natural))
+            if next_boundary - start >= 1.5:
+                end = min(audio_end, next_boundary, start + natural + 1.0)
+            else:
+                end = min(audio_end, max(min(next_boundary, start + natural + 1.0), start + natural))
         else:
             end = min(next_boundary, line["t"] + 15)
             # LRC stamps often come before the previous line is finished: start after its last aligned word.

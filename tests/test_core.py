@@ -1688,3 +1688,75 @@ class WhisperAlignTests(unittest.TestCase):
         self.assertEqual(aligned, {1})
         self.assertTrue(any(0.1 < p < 0.9 for p in seen_progress))
         self.assertEqual(seen_progress[-1], 1.0)
+
+    def test_standalone_parenthesized_lines_align_and_stay_bounded(self):
+        from types import SimpleNamespace
+        import numpy as np
+        from ktvibes import lyrics, whisper_align
+
+        numb_like = [
+            {"t": 34.48, "text": "Put under the pressure of walking in your shoes"},
+            {"t": 40.66, "text": "(Caught in the undertow, just caught in the undertow)"},
+            {"t": 42.99, "text": "Every step that I take is another mistake to you"},
+            {"t": 44.00, "text": "Lead line"},
+            {"t": 44.50, "text": "(tight overlap)"},
+            {"t": 46.00, "text": "Next line"},
+            {"t": 50.00, "text": "(outro line)"},
+            {"t": 51.00, "text": ""},
+        ]
+        self.assertTrue(lyrics.is_standalone_echo(numb_like, 1))
+        self.assertFalse(lyrics.is_standalone_echo(numb_like, 4))
+        self.assertTrue(lyrics.is_standalone_echo(numb_like, 6))
+
+        split = lyrics.split_echoes([{"t": 10.0, "text": "Lead (echo backing)"}, {"t": 15.0, "text": "Next"}])
+        self.assertTrue(split[1].get("split_echo"))
+        self.assertFalse(lyrics.is_standalone_echo(split, 1))
+
+        # whisper_align includes standalone parenthesized lines in text_block and skips split/overlapping echoes.
+        seen_text = {}
+        class FakeModel:
+            def align(self, audio, text, **kwargs):
+                seen_text["block"] = text
+                return SimpleNamespace(segments=[
+                    SimpleNamespace(words=[("Put ", 35.0, 35.5, 0.9), ("shoes", 38.0, 39.8, 0.9)]),
+                    SimpleNamespace(words=[("(Caught ", 40.2, 40.7, 0.9), ("undertow)", 42.0, 42.9, 0.9)]),
+                    SimpleNamespace(words=[("Every ", 43.3, 43.8, 0.9), ("you", 46.0, 48.0, 0.9)]),
+                ])
+
+        align_lines = [
+            {"t": 34.48, "text": "Put shoes"},
+            {"t": 40.66, "text": "(Caught undertow)"},
+            {"t": 42.99, "text": "Every you"},
+            {"t": 43.20, "text": "(split echo)", "split_echo": True},
+        ]
+        with patch.object(whisper_align, "_load", return_value=FakeModel()), \
+             patch.object(whisper_align, "_detect_language", return_value="en"), \
+             patch.object(whisper_align, "_trim_leading_silence", side_effect=lambda a, *args, **kw: (a, 0.0)):
+            aligned = whisper_align.align(align_lines, np.zeros(16000 * 50, dtype=np.float32), 16000)
+        self.assertEqual(seen_text["block"], "Put shoes\n(Caught undertow)\nEvery you")
+        self.assertEqual(aligned, {0, 1, 2})
+
+        # Sequential aligned parenthesized line is not marked `over`; genuine overlap and split_echo still are.
+        seq_lines = [
+            {"t": 34.48, "text": "Put shoes", "units": [["Put ", 35.0, 35.5], ["shoes", 38.0, 39.8]]},
+            {"t": 40.66, "text": "(Caught undertow)", "units": [["(Caught ", 40.2, 40.7], ["undertow)", 42.0, 42.9]]},
+            {"t": 42.99, "text": "Every you", "units": [["Every ", 43.3, 43.8], ["you", 46.0, 48.0]]},
+        ]
+        lyrics.line_starts(seq_lines)
+        self.assertEqual([ln.get("over") for ln in seq_lines], [None, None, None])
+
+        ov_lines = [
+            {"t": 34.48, "text": "Put shoes", "units": [["Put ", 35.0, 35.5], ["shoes", 38.0, 40.9]]},
+            {"t": 40.66, "text": "(Caught undertow)", "units": [["(Caught ", 40.2, 40.7], ["undertow)", 42.0, 42.9]]},
+        ]
+        lyrics.line_starts(ov_lines)
+        self.assertEqual(ov_lines[1].get("over"), 0)
+
+        # Unaligned echo with >= 1.5s slot before next line stays bounded by next_boundary (no 4.5s spillover).
+        fb_lines = [
+            {"t": 34.48, "text": "Put shoes", "units": [["Put ", 35.0, 35.5], ["shoes", 38.0, 39.8]]},
+            {"t": 40.66, "text": "(Caught in the undertow, just caught in the undertow)"},
+            {"t": 42.99, "text": "Every step", "units": [["Every ", 43.3, 43.8], ["step", 44.0, 44.5]]},
+        ]
+        lyrics.time_units(fb_lines, np.ones(int(50 / 0.05), dtype=np.float32))
+        self.assertLessEqual(fb_lines[1]["units"][-1][2], 43.35)

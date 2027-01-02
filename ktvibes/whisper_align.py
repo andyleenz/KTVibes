@@ -437,7 +437,7 @@ def _extend_sustained_line_ends(
     for li in sorted(aligned):
         ln = lines[li]
         us = ln.get("units")
-        if not us or lyrics.echo(ln):
+        if not us or (lyrics.echo(ln) and not lyrics.is_standalone_echo(lines, li)):
             continue
         ui = next((k for k in range(len(us) - 1, -1, -1) if str(us[k][0]).strip()), None)
         if ui is None:
@@ -683,11 +683,18 @@ def align(lines: list[dict], samples, rate: int, progress=None) -> set[int]:
 
         lead_indices = [
             i for i, line in enumerate(lines)
-            if line.get("text") and not line.get("exact") and not lyrics.echo(line) and _has_spoken_chars(line["text"])
+            if line.get("text")
+            and not line.get("exact")
+            and (not lyrics.echo(line) or lyrics.is_standalone_echo(lines, i))
+            and _has_spoken_chars(line["text"])
         ]
         echo_indices = [
             i for i, line in enumerate(lines)
-            if line.get("text") and not line.get("exact") and lyrics.echo(line) and _has_spoken_chars(line["text"])
+            if line.get("text")
+            and not line.get("exact")
+            and lyrics.echo(line)
+            and not lyrics.is_standalone_echo(lines, i)
+            and _has_spoken_chars(line["text"])
         ]
         if not lead_indices and not echo_indices:
             if progress:
@@ -738,7 +745,7 @@ def align(lines: list[dict], samples, rate: int, progress=None) -> set[int]:
                         rms_thr,
                         lines[index]["t"],
                         local_drift=_local_drift(drifts, index),
-                        prev_is_echo=index > 0 and lyrics.echo(lines[index - 1]),
+                        prev_is_echo=index > 0 and lyrics.echo(lines[index - 1]) and (index - 1) not in aligned,
                     )
                     units = map_words_to_units(lines[index]["text"], cw)
                     if units and prev_start is not None and units[0][1] < prev_start - 0.5:
