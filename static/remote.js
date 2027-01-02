@@ -676,11 +676,41 @@ async function pickLyrics(song){
   try{
    const options=await api(`/api/songs/${song.id}/lyrics${query?`?q=${encodeURIComponent(query)}`:''}`);
    if(mine!==latest)return;
-   const none=el('p',undefined,'muted lyric-none');none.append(el('b','싱크 가사를 못 찾았어요','classic-only'),query?'Nothing found. Try fewer words, or the title in its original language.':'No synced lyrics found automatically. Try a search above.');
-   list.replaceChildren(...(options.length?[]:[none]));
+   const aiCurrent=options.find(o=>o.source==='ai');
+   const lrcOptions=options.filter(o=>o.source!=='ai');
+   const hasStems=Boolean(song.prepared||song.cached||[state?.current,...(state?.upcoming||[])].some(i=>i?.id===song.id&&i.status==='ready'));
+   const runTranscribe=async btn=>{
+    for(const other of list.children)other.disabled=true;list.classList.add('applying');btn.classList.add('busy');btn.querySelector('.apply')?.remove();haptic(8);
+    const note=el('small',undefined,'apply'),mineReq={song:song.id,choice:'transcribe',note};note.setAttribute('role','status');btn.append(note);applying=mineReq;showApplying();
+    try{
+     const res=await api(`/api/songs/${song.id}/lyrics/transcribe`,{method:'POST'}),[,where]=APPLIED[res.applied]||APPLIED.saved;
+     lyricsStatusMap.set(song.id,'synced');for(const row of document.querySelectorAll('.song-row'))markRow(row);for(const row of document.querySelectorAll('.result[data-id]'))markClassicRow(row);
+     btn.classList.remove('busy');btn.classList.add('done');note.textContent=`✓ Generated ${res.lines} lines`;haptic([10,40,10]);
+     toast(`Generated lyrics for ${song.title}${where}`);setTimeout(shut,1100);
+    }catch(error){
+     toast(error.message,undefined,'err');note.textContent=error.message;note.classList.add('failed');
+     for(const other of list.children)other.disabled=false;list.classList.remove('applying');btn.classList.remove('busy');
+    }finally{if(applying===mineReq)applying=null;}
+   };
+   list.replaceChildren();
+   if(aiCurrent){
+    const canRegen=capabilities.can_transcribe&&hasStems;
+    const b=el('button',undefined,'lyric-option lyric-ai current'),top=el('div');
+    const lines=el('span',undefined,'cnt classic-only'),figure=el('span',String(aiCurrent.lines),'lcd');figure.dataset.ghost='88';lines.append(figure,'LINES');
+    top.append(el('b',isClassic()?'AI 생성 가사':'AI generated'),el('span',aiCurrent.language),el('em','AI','ai'),el('em','In use'),lines);
+    b.append(top,...aiCurrent.preview.map(line=>el('small',line)),el('small',`${aiCurrent.lines} lines · Generated from vocals${canRegen?' · tap to regenerate':''}`,'count'));
+    if(canRegen)b.onclick=()=>runTranscribe(b);
+    else b.disabled=true;
+    list.append(b);
+   }
+   if(!lrcOptions.length){
+    const none=el('p',undefined,'muted lyric-none');
+    none.append(el('b','싱크 가사를 못 찾았어요','classic-only'),query?'Nothing found. Try fewer words, or the title in its original language.':(aiCurrent?'No LRCLIB matches found. Try searching above for official lyrics.':'No synced lyrics found automatically. Try a search above.'));
+    list.append(none);
+   }
    // One row per language (its best version) first; other editions sit behind "Show all". Searches list everything.
    const seen=new Set(),extra=[];
-   for(const o of options){
+   for(const o of lrcOptions){
     const first=!seen.has(o.language);seen.add(o.language);
     const b=el('button',undefined,'lyric-option'+(o.current?' current':'')),top=el('div');
     const unsynced=o.synced===false;
@@ -706,25 +736,12 @@ async function pickLyrics(song){
     };
     if(query||first||o.current)list.append(b);else extra.push(b);
    }
-   if(extra.length){const all=el('button',undefined,'lyric-all');all.append(el('span',`${options.length}개 모두 보기 · `,'classic-only'),`Show all ${options.length} versions`);all.onclick=()=>{all.replaceWith(...extra);};list.append(all);}
-   const hasStems=Boolean(song.prepared||song.cached||[state?.current,...(state?.upcoming||[])].some(i=>i?.id===song.id&&i.status==='ready'));
-   if(capabilities.can_transcribe&&hasStems&&(!query||!options.length)){
+   if(extra.length){const all=el('button',undefined,'lyric-all');all.append(el('span',`${lrcOptions.length}개 모두 보기 · `,'classic-only'),`Show all ${lrcOptions.length} versions`);all.onclick=()=>{all.replaceWith(...extra);};list.append(all);}
+   if(capabilities.can_transcribe&&hasStems&&!aiCurrent&&(!query||!lrcOptions.length)){
     const ai=el('button',undefined,'lyric-option lyric-ai'),top=el('div');
     top.append(el('b',isClassic()?'음성에서 가사 생성 · AI':'Generate lyrics from vocals (AI)'),el('em','Beta','ai'));
     ai.append(top,el('small',`Transcribes singing via Whisper · skips instrumentals${capabilities.gpu?'':' · may take a minute on CPU'}`));
-    ai.onclick=async()=>{
-     for(const other of list.children)other.disabled=true;list.classList.add('applying');ai.classList.add('busy');ai.querySelector('.apply')?.remove();haptic(8);
-     const note=el('small',undefined,'apply'),mine={song:song.id,choice:'transcribe',note};note.setAttribute('role','status');ai.append(note);applying=mine;showApplying();
-     try{
-      const res=await api(`/api/songs/${song.id}/lyrics/transcribe`,{method:'POST'}),[,where]=APPLIED[res.applied]||APPLIED.saved;
-      lyricsStatusMap.set(song.id,'synced');for(const row of document.querySelectorAll('.song-row'))markRow(row);for(const row of document.querySelectorAll('.result[data-id]'))markClassicRow(row);
-      ai.classList.remove('busy');ai.classList.add('done');note.textContent=`✓ Generated ${res.lines} lines`;haptic([10,40,10]);
-      toast(`Generated lyrics for ${song.title}${where}`);setTimeout(shut,1100);
-     }catch(error){
-      toast(error.message,undefined,'err');note.textContent=error.message;note.classList.add('failed');
-      for(const other of list.children)other.disabled=false;list.classList.remove('applying');ai.classList.remove('busy');
-     }finally{if(applying===mine)applying=null;}
-    };
+    ai.onclick=()=>runTranscribe(ai);
     list.append(ai);
    }
   }catch(error){if(mine!==latest)return;list.replaceChildren(el('p',error.message,'error'));if(error.retryAfter)holdOff(error.retryAfter);}

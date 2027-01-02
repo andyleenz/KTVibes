@@ -52,4 +52,6 @@ test('TV and remote no-lyrics screens expose a direct AI generate button',()=>{
  assert.ok(remote.includes("e.target.closest('.lv-generate')"),'remote.js handles .lv-generate clicks');
  assert.ok(remote.includes('auto_transcribe:!!c.auto_transcribe'),'remote.js reads auto_transcribe capability');
  assert.ok(remote.includes('may take a minute on CPU'),'remote.js notes slower CPU transcription time');
+ assert.ok(remote.includes("o.source==='ai'")&&remote.includes('AI generated'),'remote.js renders active AI-generated lyrics card');
+ assert.ok(remote.includes('!aiCurrent'),'remote.js avoids duplicating generate button when AI lyrics are active');
 });

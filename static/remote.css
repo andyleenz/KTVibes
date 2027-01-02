@@ -322,6 +322,7 @@ body.sheet-open .toast.on{transform:translate(-50%,0)}
 .lyric-option em.ai{background:#63dcff26;color:#63dcff}
 .lyric-option.lyric-ai{border-style:dashed;border-color:#63dcff55;background:#162024}
 .lyric-option.lyric-ai b{color:#63dcff}
+.lyric-option.lyric-ai.current{border-style:solid;border-color:var(--lime)}
 .lyric-option small{font-size:13px;opacity:.85;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .lyric-option small.count{font-size:11px;color:var(--muted)}
 .lyric-option.current{border-color:var(--lime)}.lyric-option.busy{border-color:var(--lime)}.lyric-option:is(.busy,.done):disabled{opacity:1}

@@ -493,6 +493,7 @@ body[data-theme=classic] .lyric-option em.ai{background:#7dff9a;color:#061128;fo
 body[data-theme=classic] .lyric-option em.ai::after{content:none}
 body[data-theme=classic] .lyric-option.lyric-ai{border:2px dashed #63dcff88;box-shadow:inset 0 0 0 2px #000}
 body[data-theme=classic] .lyric-option.lyric-ai>div>b{color:var(--cyan)}
+body[data-theme=classic] .lyric-option.lyric-ai.current{border:0;box-shadow:inset 0 0 0 2px #000,inset 0 0 0 4px var(--yellow)}
 body[data-theme=classic] .lyric-option .cnt{margin-left:auto;text-align:right;white-space:nowrap;font:700 10px 'IBM Plex Sans KR',sans-serif;color:#7f9cff;letter-spacing:.08em}
 body[data-theme=classic] .lyric-option .cnt .lcd{margin-right:4px;font-size:14px}
 body[data-theme=classic] .lyric-option .cnt .gap{display:block;margin-top:2px;color:#ffb86b;letter-spacing:.02em}

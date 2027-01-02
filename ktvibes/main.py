@@ -249,6 +249,22 @@ async def lyric_options(video_id: str, q: str = Query("", max_length=200)):
     except Exception as exc:
         raise lrclib_failed(exc) from exc
     options = []
+    if not q.strip() and current and meta.get("lyrics_source") == "ai":
+        ai_lines = [line["text"] for line in lyrics.parse_lrc(current) if line.get("text")]
+        if ai_lines:
+            options.append({
+                "id": "ai",
+                "source": "ai",
+                "track": "Generated from vocals (Whisper)",
+                "artist": meta.get("artist") or "",
+                "album": "",
+                "language": lyrics.LANGUAGES[lyrics.script(current)],
+                "lines": len(ai_lines),
+                "preview": ai_lines[:2],
+                "current": True,
+                "synced": True,
+                "difference": 0,
+            })
     for c in found:
         synced = lyrics.is_synced(c)
         raw = (c.get("syncedLyrics") or "") if synced else (c.get("plainLyrics") or "")

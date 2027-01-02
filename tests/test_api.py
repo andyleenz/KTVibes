@@ -729,6 +729,7 @@ class LyricsAvailabilityApiTests(unittest.TestCase):
             self.assertEqual(self.client.post('/api/songs/rrrrrrrrrrr/lyrics/transcribe').status_code, 422)
 
         def fake_transcribe(f, progress=None):
+            (f / 'lyrics.lrc').write_text('[00:02.00]AI line', encoding='utf-8')
             return '[00:02.00]AI line', [{'t': 2.0, 'text': 'AI line', 'units': [['AI line', 2.0, 3.0]]}]
         with patch.object(self.main.align, 'can_transcribe', return_value=True), \
              patch.object(self.main.worker, 'transcribe_song_lyrics', side_effect=fake_transcribe):
@@ -737,3 +738,20 @@ class LyricsAvailabilityApiTests(unittest.TestCase):
         self.assertEqual(ai_resp.json(), {'applied': 'stage', 'lines': 1})
         self.assertEqual(item['lyrics_source'], 'ai')
         self.assertEqual(item['lyrics'][0]['text'], 'AI line')
+
+        # Lyrics picker includes the active AI-generated version on default lookup, not on manual search.
+        async def empty_candidates(*args, **kwargs):
+            return []
+        async def empty_search(*args, **kwargs):
+            return []
+        with patch.object(self.main.lyrics, 'candidates', side_effect=empty_candidates):
+            ai_opts = self.client.get('/api/songs/rrrrrrrrrrr/lyrics').json()
+        self.assertEqual(len(ai_opts), 1)
+        self.assertEqual(ai_opts[0]['id'], 'ai')
+        self.assertEqual(ai_opts[0]['source'], 'ai')
+        self.assertTrue(ai_opts[0]['current'])
+        self.assertEqual(ai_opts[0]['lines'], 1)
+        self.assertEqual(ai_opts[0]['preview'], ['AI line'])
+        with patch.object(self.main.lyrics, 'search', side_effect=empty_search):
+            q_opts = self.client.get('/api/songs/rrrrrrrrrrr/lyrics', params={'q': 'Ready'}).json()
+        self.assertEqual(q_opts, [])
