@@ -48,9 +48,15 @@ function setAmbient(on){
  api('/api/ambient').then(ids=>{ambientIds=ids;nextAmbient();}).catch(()=>{});
  loadSongbook();
 }
+function releaseAmbient(id){
+ ambientIds=ambientIds.filter(x=>x!==id);
+ if(ambient.dataset.id!==id)return;
+ ambient.pause();ambient.hidden=true;ambient.removeAttribute('src');delete ambient.dataset.id;ambient.load();
+ if(ambientOn)nextAmbient();
+}
 ambient.onended=nextAmbient;
 ambient.onerror=()=>{if(!ambientOn)return;ambientIds=ambientIds.filter(id=>id!==ambient.dataset.id);nextAmbient();};
-const send=connect('tv',render,error,()=>{restoring=true;send({action:'audio',value:enabled});if(currentKey&&finishedKey===currentKey)send({action:'ended',key:currentKey});},event=>{if(event.type==='react')cheer(event.value);else if(event.type==='dial')dial(event.digits);else if(event.type==='reserved')reserved(event.number);else if(event.type==='replaced')replaced();});
+const send=connect('tv',render,error,()=>{restoring=true;send({action:'audio',value:enabled});if(currentKey&&finishedKey===currentKey)send({action:'ended',key:currentKey});},event=>{if(event.type==='react')cheer(event.value);else if(event.type==='dial')dial(event.digits);else if(event.type==='reserved')reserved(event.number);else if(event.type==='replaced')replaced();else if(event.type==='deleted')releaseAmbient(event.id);});
 function saved(){try{return JSON.parse(localStorage.getItem(SETTINGS))||{};}catch{return {};}}
 function remember(s){try{localStorage.setItem(SETTINGS,JSON.stringify(Object.fromEntries(SETTING_KEYS.map(k=>[k,s[k]]))));}catch{}}
 function restore(s){const mine=saved();for(const action of SETTING_KEYS){const value=mine[action];if(value!==undefined&&value!==s[action])send({action,value});}}
