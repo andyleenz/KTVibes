@@ -199,7 +199,7 @@ function roomLeft(){if(!state?.room_ends)return;const left=secondsLeft(state),en
  $('room-left').textContent=left?`${Math.ceil(left/60)}분 left`:'Time is up';$('room-end').textContent=`${end} 종료`;}
 setInterval(roomLeft,1000);
 for(const b of document.querySelectorAll('[data-minutes]'))b.onclick=()=>{haptic(6);send({action:'add_time',minutes:+b.dataset.minutes});};
-addEventListener('keydown',e=>{if(e.key==='Escape'&&!document.querySelector('.lyric-sheet'))closeSheet();});
+addEventListener('keydown',e=>{if(e.key==='Escape'&&document.body.classList.contains('sheet-open')&&!document.querySelector('.lyric-sheet')){e.stopImmediatePropagation();closeSheet();}});
 // Swipe a sheet down to dismiss it, as on iOS. A drag from the handle or the top of the sheet, or from anywhere
 // once its content is scrolled to the top, carries the sheet with the finger while the scrim fades; letting go past
 // 30% of its height, or with a downward flick, closes it, otherwise it springs back. Sliders keep their drags.
@@ -451,7 +451,7 @@ function songSheet(song,queue){
  if(song.prepared||song.cached){
   action('lyrics','Wrong lyrics or language',()=>pickLyrics(song));
   action('remove','Delete download',async()=>{
-   try{await api(`/api/songs/${song.id}`,{method:'DELETE'});toast(`Deleted ${song.title}`);library=library.filter(s=>s.id!==song.id);libraryRows.get(song.id)?.remove();libraryRows.delete(song.id);for(const s of search.items)if(s.id===song.id)s.cached=false;refreshSongs();}
+   try{await api(`/api/songs/${song.id}`,{method:'DELETE'});toast(`Deleted ${song.title}`);library=library.filter(s=>s.id!==song.id);libraryRows.get(song.id)?.remove();libraryRows.delete(song.id);for(const s of search.items)if(s.id===song.id)s.cached=false;for(const rows of [search.inlineRows,search.sheetRows]){const r=rows.get(song.id);if(r?.song){r.song.cached=false;r.song.prepared=false;}}refreshSongs();}
    catch(error){toast(error.message,undefined,'err');}
   },{dim:true});
  }
@@ -564,7 +564,6 @@ function openSearchSheet(){
  renderSearchSheet();$('search-sheet').scrollTop=0;
  if(!REDUCED.matches)$('search-sheet').animate([{opacity:0,transform:'translateY(24px)'},{opacity:1,transform:'none'}],{duration:320,easing:'cubic-bezier(.2,0,0,1)'});
  if(search.items.length<=currentInlineLimit()&&!search.exhausted)expandSearchSheet();
- else prefetchSearch();
 }
 function closeSearchSheet(){$('search-sheet').hidden=true;document.body.classList.remove('search-open');syncDock();}
 $('ready-all').onclick=openLibrary;
@@ -575,9 +574,9 @@ addEventListener('popstate',()=>{
  if(!$('search-sheet').hidden&&!history.state?.searchSheet){searchSheetHistory=false;closeSearchSheet();}
 });
 addEventListener('keydown',e=>{
- if(e.key!=='Escape'||document.body.classList.contains('sheet-open')||document.querySelector('.lyric-sheet'))return;
- if(!$('search-sheet').hidden)dismissSearchSheet();
- else if(!$('library').hidden)$('library-back').click();
+ if(e.key!=='Escape'||document.body.classList.contains('sheet-open')||document.body.classList.contains('lyrics-open')||document.querySelector('.lyric-sheet'))return;
+ if(!$('search-sheet').hidden){e.stopImmediatePropagation();dismissSearchSheet();}
+ else if(!$('library').hidden){e.stopImmediatePropagation();$('library-back').click();}
 });
 // Search: songs already prepared that match, filtered here as you type, sit above YouTube's results.
 function showLocal(){
@@ -596,7 +595,7 @@ $('query').addEventListener('input',showLocal);
 // Search fetches full YouTube pages (20 raw items), buffers them client-side, and prefetches the next batch on demand.
 const MAX_SEARCH_PAGE=4,CLASSIC_CHUNK=6;
 const emptySearch=(query='',run=0)=>({query,run,loading:false,nextPage:0,exhausted:false,items:[],seen:new Set(),inlineRows:new Map(),sheetRows:new Map(),sheetShown:0,classicShown:0,inflight:null});
-let searchRun=0,search=emptySearch();
+let searchRun=0,search=emptySearch(),lastSearchW=innerWidth,lastSearchH=innerHeight;
 const post=(path,song)=>api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:song.id,artist:song.artist,title:song.title})});
 // Result button states: add, added, failed.
 const ICONS={add:'<path d="M12 5v14M5 12h14"/>',added:'<path d="M5 12.5l4.5 4.5L19 7.5"/>',failed:'<circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.5v.01"/>'};
@@ -660,7 +659,7 @@ function bottomSheet(onShut){
   sheet.animate([{opacity:getComputedStyle(sheet).opacity},{opacity:0}],{duration:time,fill:'forwards'});
   panel.animate([{transform:from},{transform:'translateY(100%)'}],{duration:time,easing:'cubic-bezier(.4,0,1,1)',fill:'forwards'}).finished.then(()=>sheet.remove());
  };
- const escape=e=>{if(e.key==='Escape')shut();};addEventListener('keydown',escape);
+ const escape=e=>{if(e.key==='Escape'){e.stopImmediatePropagation();shut();}};addEventListener('keydown',escape);
  handle.onclick=shut;sheet.onclick=e=>{if(e.target===sheet)shut();};
  dragToClose(panel,shut,f=>{sheet.style.opacity=f??'';},{get scrollTop(){return panel.querySelector('.lyric-options')?.scrollTop||0;}});
  return {sheet,panel,shut};
@@ -899,7 +898,11 @@ async function loadInitialSearch(){
   else toast(error.message,undefined,'err');
  }finally{$('more').disabled=false;}
 }
-addEventListener('resize',()=>{if(!isClassic()&&search.query&&!search.loading&&search.items.length)renderInlineResults();});
+addEventListener('resize',()=>{
+ if(innerWidth===lastSearchW&&Math.abs(innerHeight-lastSearchH)<140)return;
+ lastSearchW=innerWidth;lastSearchH=innerHeight;
+ if(!isClassic()&&search.query&&!search.loading&&search.items.length)renderInlineResults();
+});
 $('search-sheet-more').onclick=()=>{haptic(6);expandSearchSheet();};
 // Autocomplete from YouTube's search box: type to see completions, tap or arrow+Enter to search one.
 let suggestTimer,suggestRun=0,suggestIndex=-1;

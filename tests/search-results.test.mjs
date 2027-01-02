@@ -55,3 +55,13 @@ test('search sheet Back button closes synchronously without waiting on history.b
  const back=body.indexOf('history.back()');
  assert.ok(closeSearch>=0&&back>closeSearch,'closeSearchSheet() must run before history.back()');
 });
+
+test('delete clears buffered search row cache flags, resize ignores URL-bar jitter, and openSearchSheet avoids eager prefetch',()=>{
+ const src=fs.readFileSync(new URL('../static/remote.js',import.meta.url),'utf8');
+ assert.ok(src.includes('[search.inlineRows,search.sheetRows]'),'delete updates inline and sheet rows');
+ const openStart=src.indexOf('function openSearchSheet()');
+ const openEnd=src.indexOf('\nfunction closeSearchSheet()',openStart);
+ assert.ok(!src.slice(openStart,openEnd).includes('prefetchSearch()'),'openSearchSheet skips unconditional prefetch');
+ assert.ok(src.includes('innerWidth===lastSearchW&&Math.abs(innerHeight-lastSearchH)<140'),'resize ignores mobile URL-bar jitter');
+ assert.ok(src.includes("document.body.classList.contains('lyrics-open')"),'Escape respects open lyrics overlay');
+});

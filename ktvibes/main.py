@@ -92,7 +92,7 @@ async def search(q: str = Query(min_length=1, max_length=200), page: int = Query
     except Exception as exc:
         raise HTTPException(502, f"YouTube search failed: {youtube.explain(exc)}") from exc
     # Prepared songs start right away; the remote marks them.
-    cached = prepared_songs()
+    cached = await asyncio.to_thread(prepared_songs)
     return [{**result, "cached": result["id"] in cached} for result in results]
 
 class Song(BaseModel):
@@ -108,25 +108,51 @@ class Song(BaseModel):
             raise ValueError("Artist and title must not be blank")
         return value
 
+_prepared_cache: dict[tuple[Path, str], tuple[int, dict]] = {}
+
 def prepared_songs() -> dict:
     """Cached songs with stems and confirmed details, by video id."""
     songs = {}
+    seen = set()
     for meta_path in CACHE.glob("*/meta.json"):
+        video_id = meta_path.parent.name
+        if not youtube.ID.fullmatch(video_id):
+            continue
+        key = (CACHE, video_id)
+        try:
+            st = meta_path.stat()
+        except OSError:
+            _prepared_cache.pop(key, None)
+            continue
+        if not stems.prepared(meta_path.parent):
+            _prepared_cache.pop(key, None)
+            continue
+        seen.add(key)
+        cached = _prepared_cache.get(key)
+        if cached and cached[0] == st.st_mtime_ns:
+            songs[video_id] = dict(cached[1])
+            continue
         try:
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
-            prepared = meta_path.stat().st_mtime
         except (OSError, ValueError):
+            _prepared_cache.pop(key, None)
             continue
-        video_id = meta_path.parent.name
-        if youtube.ID.fullmatch(video_id) and meta.get("artist") and meta.get("title") and stems.prepared(meta_path.parent):
-            songs[video_id] = {"id": video_id, "artist": meta["artist"], "title": meta["title"], "duration": meta.get("duration"),
-                               "thumbnail": f"https://i.ytimg.com/vi/{video_id}/mqdefault.jpg", "prepared": prepared, "number": meta.get("number")}
+        if meta.get("artist") and meta.get("title"):
+            entry = {"id": video_id, "artist": meta["artist"], "title": meta["title"], "duration": meta.get("duration"),
+                     "thumbnail": f"https://i.ytimg.com/vi/{video_id}/mqdefault.jpg", "prepared": st.st_mtime, "number": meta.get("number")}
+            _prepared_cache[key] = (st.st_mtime_ns, entry)
+            songs[video_id] = dict(entry)
+        else:
+            _prepared_cache.pop(key, None)
+    for old_key in list(_prepared_cache):
+        if old_key[0] == CACHE and old_key not in seen:
+            _prepared_cache.pop(old_key, None)
     return songs
 
 @app.get("/api/recent")
 async def recent(limit: int = Query(20, ge=1, le=50)):
     """Songs that went on stage, most recent first, so the remote can re-queue them without a search."""
-    songs = prepared_songs()
+    songs = await asyncio.to_thread(prepared_songs)
     played = sorted((when, video_id) for video_id, when in state.played.items() if video_id in songs)
     return [{k: v for k, v in songs[video_id].items() if k != "prepared"} for _, video_id in reversed(played[-limit:])]
 
@@ -134,14 +160,15 @@ async def recent(limit: int = Query(20, ge=1, le=50)):
 async def songbook_list():
     """Prepared songs by songbook number, for the remote's keypad and library (with when each was prepared, for 신곡,
     and last sung, for Recent)."""
-    return sorted(({**s, "played": state.played.get(s["id"])} for s in prepared_songs().values() if s.get("number")),
+    songs = await asyncio.to_thread(prepared_songs)
+    return sorted(({**s, "played": state.played.get(s["id"])} for s in songs.values() if s.get("number")),
                   key=lambda s: s["number"])
 
 @app.get("/api/ambient")
 async def ambient():
     """Cached music videos the TV loops, muted, behind an empty stage: only songs that were prepared,
     so a video left behind by a failed download never shows up between songs."""
-    return sorted(path.parent.name for path in CACHE.glob("*/video.mp4") if youtube.ID.fullmatch(path.parent.name) and stems.prepared(path.parent))
+    return await asyncio.to_thread(lambda: sorted(path.parent.name for path in CACHE.glob("*/video.mp4") if youtube.ID.fullmatch(path.parent.name) and stems.prepared(path.parent)))
 
 def song_meta(video_id: str) -> tuple[Path, dict]:
     folder = CACHE / video_id
@@ -253,6 +280,7 @@ async def delete_song(video_id: str):
     if state.queued(video_id):
         raise HTTPException(409, "Remove it from the queue first")
     state.played.pop(video_id, None)
+    _prepared_cache.pop((CACHE, video_id), None)
     if folder.is_symlink():
         folder.unlink()
     elif folder.is_dir():
