@@ -671,3 +671,25 @@ class PlayNextTests(unittest.IsolatedAsyncioTestCase):
         await state.add_next('eeeeeeeeeee', 'E', 'Five')
         self.assertIs(state.current, e)
         self.assertTrue(state.playing)
+
+    async def test_remote_jump_accepts_slightly_ahead_paused_position(self):
+        from ktvibes.queue import State
+        state = State()
+        song = await state.add('aaaaaaaaaaa', 'A', 'Intro Track')
+        song.update(
+            status='ready',
+            duration=120.0,
+            lyrics=[
+                {'t': 1.0, 'text': 'first', 'units': [['first', 1.0, 2.0]]},
+                {'t': 15.0, 'text': 'second', 'units': [['second', 15.0, 16.0]]},
+            ],
+        )
+        state.promote()
+        state.audio = True
+        state.playing = False
+        state.transition_until = 0.0
+        # Server last heard 1.5s (still inside line 1); TV actually paused at 3.2s inside the break.
+        state.position = 1.5
+        await state.control({'action': 'jump', 'key': song['key'], 'position': 3.2})
+        self.assertEqual(state.seek_id, 1)
+        self.assertAlmostEqual(state.position, 11.5)

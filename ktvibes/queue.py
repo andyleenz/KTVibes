@@ -348,8 +348,10 @@ class State:
                 reported = max(0.0, min(reported, duration)) if duration > 0 else max(0.0, reported)
                 if sender is self.player:
                     pos = reported
-                elif self.playing and self.audio and time.time() >= self.transition_until:
-                    pos = max(pos, min(reported, pos + 3.5 * self.speed))
+                elif self.audio and time.time() >= self.transition_until:
+                    slack = (3.5 if self.playing else 2.2) * self.speed
+                    if reported >= pos - 1.5:
+                        pos = min(reported, pos + slack)
             result = find_jump(self.current, pos, self.offset, waiting=time.time() < self.transition_until)
             event = {"type": "jump", **{k: v for k, v in result.items() if k != "position"}}
             targets = []
@@ -366,8 +368,6 @@ class State:
                 return
             self.position = result["position"]
             self.seek_id += 1
-            self.promote()
-            self.wake.set()
             await self.broadcast()
             for ws in targets:
                 await self.send(ws, event)

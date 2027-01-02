@@ -104,7 +104,7 @@ function render(next){
   if(music.readyState&&seekTo===null){music.currentTime=voice.currentTime=state.position;if(state.current.video&&video.readyState)video.currentTime=state.position;}else seekTo=state.position;
   lyricsPositioned=false;
  }
- if(!state.playing){music.pause();voice.pause();video.pause();}
+ if(!state.playing){const wasPlaying=!music.paused;music.pause();voice.pause();video.pause();if(wasPlaying&&enabled&&state.current)send({action:'progress',key:state.current.key,position:music.currentTime});}
 }
 // Lyrics for the song on stage; a remote can swap in another version mid-song (lyrics_rev).
 let lyricsRev=0,songLyrics=[],splitDone=false,slots=[],wipes=[],counting=null,still=false;  // counting: the line showing count-in dots; still: place the next lines without animating (after a resize)
@@ -396,7 +396,7 @@ function frame(now){
    if(state.lyric_mode==='two'&&!waiting)twoLines(index,time);
    // Karaoke count-in: lyrics stay hidden through the intro, then dots count down to the first line.
    const remaining=firstLine>=0?startOf(firstLine)-time:0;
-   const jumpLabel=classic()?'간주점프':(firstLine>=0&&remaining>0?'Skip intro':'Skip break');
+   const jumpLabel=classic()?'간주점프':(firstLine<0||remaining>0?'Skip intro':'Skip break');
    if(jumpLabel!==lastJumpLabel){lastJumpLabel=jumpLabel;$('tv-jump').setAttribute('aria-label',jumpLabel);$('tv-jump').title=jumpLabel;}
    if(classic()&&document.body.classList.contains('intro'))$('prelude').textContent=clock(Math.max(0,remaining));
    // Title card over the intro, like a karaoke machine: it fades before the count-in dots,
@@ -440,7 +440,7 @@ function showJump(event){
  }
  if(event.ok)showBadge('»',event.phase==='intro'?'Intro':'Break',event.phase==='intro'?'Skipped intro':'Skipped break');
  else{
-  const inIntro=firstLine>=0&&(music.currentTime+(state?.offset||0))<startOf(firstLine);
+  const inIntro=firstLine<0||(music.currentTime+(state?.offset||0))<startOf(firstLine);
   showBadge('!',inIntro?'Skip intro':'Skip break',{singing:'Can’t skip while singing',soon:'Lyrics are about to start',outro:'No more lyrics in this song',no_lyrics:'No synced lyrics'}[event.reason]||'Can’t skip right now');
  }
 }

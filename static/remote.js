@@ -70,7 +70,7 @@ function showPosition(){
  for(const id of ['hero-bar','dock-bar'])$(id).style.setProperty('--p',fraction);
  $('hero-position').textContent=clock(position);$('hero-bar').setAttribute('aria-valuetext',clock(position));
  if(!scrubbing){$('scrub').value=position;$('position').textContent=clock(position);syncRanges();}
- const c=state.current,inIntro=!c||(c.first_lyric!=null&&position+(state.offset||0)<c.first_lyric);
+ const c=state.current,inIntro=!c||c.first_lyric==null||position+(state.offset||0)<c.first_lyric;
  const text=inIntro?'Skip intro':'Skip break',label=isClassic()?'간주점프':text;
  if(text!==lastJumpText){lastJumpText=text;$('jump-label').textContent=text;}
  if(label!==lastJumpLabel){lastJumpLabel=label;$('jump').setAttribute('aria-label',label);$('lv-jump').setAttribute('aria-label',label);$('lv-jump').title=label;}
