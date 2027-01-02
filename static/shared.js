@@ -64,3 +64,9 @@ export function livePosition(s,now=Date.now()/1000){
  if(!s.current)return 0;
  return Math.min(Math.max(s.floor,predicted(s,now)),s.current.duration||Infinity);
 }
+// Move one queued song key to target index, returning the new key order (or null if missing).
+export function reorderKeys(keys,key,to){
+ const out=[...keys],from=out.indexOf(key);if(from<0)return null;
+ out.splice(Math.max(0,Math.min(to,out.length-1)),0,...out.splice(from,1));
+ return out;
+}
