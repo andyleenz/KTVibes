@@ -46,6 +46,14 @@ def _load():
         _bundle = MMS_FA
         # Apple's GPU runs the speech model about twice as fast as the CPU, with the same timings.
         device = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
+        if device == "cuda" and whisper_align._model is not None:
+            try:
+                free_bytes, _ = torch.cuda.mem_get_info()
+                if free_bytes < 1.5 * 1024**3:
+                    log.info("Low free CUDA VRAM (%.2f GiB) with Whisper loaded; loading MMS on CPU", free_bytes / 1024**3)
+                    device = "cpu"
+            except Exception:
+                pass
         _model = MMS_FA.get_model().to(device).eval()
     return _bundle, _model
 

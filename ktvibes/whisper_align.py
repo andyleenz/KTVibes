@@ -541,19 +541,32 @@ def _detect_language(model, audio_16k, lines: list[dict]) -> str:
     return "en"
 
 
+def _has_spoken_chars(text: str) -> bool:
+    """True if text contains at least one letter or digit worth aligning."""
+    return any(ch.isalnum() for ch in (text or ""))
+
+
 def _match_word_spans(text: str, words: list[tuple[str, float, float, float]]) -> list[tuple[int, int, float, float]]:
     """Sequentially locate each Whisper word's (char_start, char_end, t_start, t_end) in ``text``."""
-    lower_text = text.lower()
+    folded_chars: list[str] = []
+    orig_map: list[int] = []
+    for idx, raw_ch in enumerate(text):
+        for low_ch in raw_ch.lower():
+            if low_ch == "\u0307":
+                continue
+            folded_chars.append(low_ch)
+            orig_map.append(idx)
+    lower_text = "".join(folded_chars)
     spans: list[tuple[int, int, float, float]] = []
     cursor = 0
     for w_text, st, en, _ in words:
-        needle = "".join(ch for ch in w_text.lower() if not ch.isspace())
+        needle = "".join(ch for ch in w_text.lower() if not ch.isspace() and ch != "\u0307")
         if not needle:
             continue
         pos = lower_text.find(needle, cursor)
         if pos != -1:
             end_pos = pos + len(needle)
-            spans.append((pos, end_pos, st, en))
+            spans.append((orig_map[pos], orig_map[end_pos - 1] + 1, st, en))
             cursor = end_pos
             continue
         # Fallback: skip punctuation/symbol differences character-by-character.
@@ -572,7 +585,7 @@ def _match_word_spans(text: str, words: list[tuple[str, float, float, float]]) -
             last = found + 1
             scan = last
         if first != -1:
-            spans.append((first, last, st, en))
+            spans.append((orig_map[first], orig_map[last - 1] + 1, st, en))
             cursor = last
     return spans
 
@@ -670,11 +683,11 @@ def align(lines: list[dict], samples, rate: int, progress=None) -> set[int]:
 
         lead_indices = [
             i for i, line in enumerate(lines)
-            if line.get("text") and not line.get("exact") and not lyrics.echo(line)
+            if line.get("text") and not line.get("exact") and not lyrics.echo(line) and _has_spoken_chars(line["text"])
         ]
         echo_indices = [
             i for i, line in enumerate(lines)
-            if line.get("text") and not line.get("exact") and lyrics.echo(line)
+            if line.get("text") and not line.get("exact") and lyrics.echo(line) and _has_spoken_chars(line["text"])
         ]
         if not lead_indices and not echo_indices:
             if progress:
@@ -693,6 +706,13 @@ def align(lines: list[dict], samples, rate: int, progress=None) -> set[int]:
 
         if lead_indices:
             text_block = "\n".join(lines[i]["text"] for i in lead_indices)
+            extra_opts = {}
+            if progress is not None:
+                def _on_progress(done, total):
+                    if total:
+                        frac = min(1.0, max(0.0, done / total))
+                        progress(round(0.1 + 0.8 * frac, 3))
+                extra_opts["progress_callback"] = _on_progress
             result = model.align(
                 trimmed,
                 text_block,
@@ -701,6 +721,7 @@ def align(lines: list[dict], samples, rate: int, progress=None) -> set[int]:
                 token_step=100,
                 fast_mode=False,
                 verbose=None,
+                **extra_opts,
             )
             if len(result.segments) != len(lead_indices):
                 raise RuntimeError(

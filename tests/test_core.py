@@ -1640,3 +1640,51 @@ class WhisperAlignTests(unittest.TestCase):
         self.assertGreaterEqual(lines[4]["units"][1][2], 250.0)
         self.assertLessEqual(lines[0]["units"][1][2], 39.75)
         self.assertLessEqual(lines[2]["units"][1][2], 101.25)
+
+    def test_skips_non_spoken_lines_maps_unicode_case_expansion_and_reports_progress(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import numpy as np
+        from ktvibes import whisper_align
+
+        # Turkish 'İ' lowercases to 'i\u0307' (2 code points), so raw char indexes must stay aligned.
+        mapped = whisper_align.map_words_to_units(
+            "İstanbul geceleri",
+            [("istanbul", 1.0, 1.8, 0.9), ("geceleri", 1.8, 2.6, 0.9)],
+            lead=0.0,
+        )
+        self.assertEqual("".join(u[0] for u in mapped), "İstanbul geceleri")
+        self.assertAlmostEqual(mapped[0][1], 1.0)
+        self.assertGreater(mapped[-1][2], mapped[0][1])
+        geceleri_start = next(u[1] for u in mapped if u[0].startswith("g"))
+        self.assertAlmostEqual(geceleri_start, 1.8, delta=0.05)
+
+        seen_text = {}
+        seen_progress = []
+
+        class FakeModel:
+            def align(self, audio, text, **kwargs):
+                seen_text["block"] = text
+                cb = kwargs.get("progress_callback")
+                if cb:
+                    cb(5.0, 20.0)
+                    cb(15.0, 20.0)
+                return SimpleNamespace(segments=[
+                    SimpleNamespace(words=[("hello ", 1.0, 1.5, 0.9), ("world", 1.5, 2.0, 0.9)]),
+                ])
+
+        lines = [
+            {"t": 0.5, "text": "♪"},
+            {"t": 1.0, "text": "hello world"},
+            {"t": 3.0, "text": "..."},
+        ]
+        with patch.object(whisper_align, "_load", return_value=FakeModel()), \
+             patch.object(whisper_align, "_detect_language", return_value="en"), \
+             patch.object(whisper_align, "_trim_leading_silence", side_effect=lambda a, *args, **kw: (a, 0.0)):
+            aligned = whisper_align.align(
+                lines, np.zeros(16000 * 5, dtype=np.float32), 16000, progress=seen_progress.append
+            )
+        self.assertEqual(seen_text["block"], "hello world")
+        self.assertEqual(aligned, {1})
+        self.assertTrue(any(0.1 < p < 0.9 for p in seen_progress))
+        self.assertEqual(seen_progress[-1], 1.0)
