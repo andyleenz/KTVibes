@@ -423,6 +423,55 @@ class APITests(unittest.TestCase):
                 remote.send_json({'action': 'react', 'value': '💩'})
                 self.assertEqual(remote.receive_json()['message'], 'Unknown reaction')
 
+    def test_jump_controls_broadcast_and_notify_only_sender_and_tv(self):
+        item = self.main.state.entry('aaaaaaaaaaa', 'A', 'Intro Song')
+        item.update(
+            status='ready',
+            duration=120.0,
+            lyrics=[
+                {'t': 20.0, 'start': 20.0, 'text': 'First line', 'units': [['First line', 20.0, 26.0]]},
+                {'t': 50.0, 'start': 50.0, 'text': 'Second line', 'units': [['Second line', 50.0, 56.0]]},
+            ],
+        )
+        self.main.state.current = item
+        self.main.state.position = 2.0
+        self.main.state.transition_until = 0.0
+        with self.client.websocket_connect('/ws?role=tv') as tv:
+            tv.receive_json()
+            with self.client.websocket_connect('/ws?role=remote') as r1:
+                tv.receive_json()
+                r1.receive_json()
+                with self.client.websocket_connect('/ws?role=remote') as r2:
+                    tv.receive_json()
+                    r1.receive_json()
+                    r2.receive_json()
+                    r1.send_json({'action': 'jump', 'key': item['key'], 'position': 2.0})
+                    for sock in (tv, r1, r2):
+                        msg = sock.receive_json()
+                        self.assertEqual((msg['type'], msg['position'], msg['seek_id']), ('state', 16.5, 1))
+                        self.assertEqual(msg['current']['first_lyric'], 20.0)
+                    self.assertEqual(tv.receive_json(), {'type': 'jump', 'ok': True, 'phase': 'intro'})
+                    self.assertEqual(r1.receive_json(), {'type': 'jump', 'ok': True, 'phase': 'intro'})
+
+                    # During singing: no state broadcast or revision bump; r2 stays silent.
+                    self.main.state.position = 22.0
+                    rev = self.main.state.revision
+                    r1.send_json({'action': 'jump', 'key': item['key'], 'position': 22.0})
+                    self.assertEqual(tv.receive_json(), {'type': 'jump', 'ok': False, 'reason': 'singing'})
+                    self.assertEqual(r1.receive_json(), {'type': 'jump', 'ok': False, 'reason': 'singing'})
+                    self.assertEqual(self.main.state.revision, rev)
+
+                    # Verify r2 received no jump event by triggering a reaction (only TV gets it)
+                    # or checking a plain state update arrives next.
+                    r1.send_json({'action': 'pause'})
+                    self.assertEqual(r2.receive_json()['type'], 'state')
+
+    def test_pages_include_jump_buttons(self):
+        remote_html = self.client.get('/remote').text
+        for btn_id in ('id="jump"', 'id="hs-jump"', 'id="lv-jump"'):
+            self.assertIn(btn_id, remote_html)
+        self.assertIn('id="tv-jump"', self.client.get('/tv').text)
+
     def test_a_second_tv_page_watches_until_its_sound_is_on(self):
         with self.client.websocket_connect('/ws?role=tv') as old:
             old.receive_json()
@@ -622,3 +671,25 @@ class PlayNextTests(unittest.IsolatedAsyncioTestCase):
         await state.add_next('eeeeeeeeeee', 'E', 'Five')
         self.assertIs(state.current, e)
         self.assertTrue(state.playing)
+
+    async def test_remote_jump_accepts_slightly_ahead_paused_position(self):
+        from ktvibes.queue import State
+        state = State()
+        song = await state.add('aaaaaaaaaaa', 'A', 'Intro Track')
+        song.update(
+            status='ready',
+            duration=120.0,
+            lyrics=[
+                {'t': 1.0, 'text': 'first', 'units': [['first', 1.0, 2.0]]},
+                {'t': 15.0, 'text': 'second', 'units': [['second', 15.0, 16.0]]},
+            ],
+        )
+        state.promote()
+        state.audio = True
+        state.playing = False
+        state.transition_until = 0.0
+        # Server last heard 1.5s (still inside line 1); TV actually paused at 3.2s inside the break.
+        state.position = 1.5
+        await state.control({'action': 'jump', 'key': song['key'], 'position': 3.2})
+        self.assertEqual(state.seek_id, 1)
+        self.assertAlmostEqual(state.position, 11.5)

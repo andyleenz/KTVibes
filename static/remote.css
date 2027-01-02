@@ -113,6 +113,8 @@ body:not([data-theme=classic]):has(#connection.lost) #tv-lost{display:flex!impor
 /* Play, skip, settings and lyrics in one row; the cheers sit in their own row under the card. */
 .hero-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 body:not([data-theme=classic]) .hero-actions{justify-content:space-between}body:not([data-theme=classic]) .hero-actions .ghost.round{width:48px;height:48px}  /* spread across the card, in step with the cheers row below */
+body:not([data-theme=classic]) .hero-actions .jump{flex:1 0 100%;justify-content:center;height:42px;margin-top:2px;border:0;border-radius:21px;background:#ffffff14;font-size:14px;font-weight:600}
+body:not([data-theme=classic]) .hero-actions .jump:not(:disabled):active{border-radius:12px;transform:scale(.97)}
 /* Play stays a circle; its icon turns between play and pause. */
 .play{display:grid;place-items:center;width:56px;height:56px;flex:none;border-radius:28px;background:var(--lime);color:var(--on-lime);transition:transform .3s var(--bouncy)}
 .play:not(:disabled):active{transform:scale(.94)}
@@ -439,7 +441,7 @@ body:not([data-theme=classic]) #cheers .react{background:#232a1e}
 .lv-foot{padding:16px 20px calc(18px + env(safe-area-inset-bottom));background:#1d2220;border-radius:28px 28px 0 0}
 .lv-prog{display:flex;align-items:center;gap:12px;font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
 .lv-track{flex:1;height:6px;border-radius:3px;background:#ffffff1f;overflow:hidden}.lv-track i{display:block;height:100%;border-radius:3px;background:var(--lime)}
-.lv-acts{display:flex;align-items:center;justify-content:center;gap:24px;margin-top:14px}
+.lv-acts{display:flex;align-items:center;justify-content:center;gap:18px;margin-top:14px}
 .lv-play{display:grid;place-items:center;width:72px;height:72px;border-radius:36px;background:var(--lime);color:#111313;transition:border-radius .4s var(--spring),transform .4s var(--spring)}
 .lv-play.playing{border-radius:22px}.lv-play:active{transform:scale(.92)}
 .lv-play svg{width:30px;height:30px;fill:currentColor}.lv-play .i-pause,.lv-play.playing .i-play{display:none}.lv-play.playing .i-pause{display:block}

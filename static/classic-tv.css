@@ -131,6 +131,8 @@
 .tv[data-theme=classic] .tv-controls button::after{font:700 calc(1.6*var(--u)) 'IBM Plex Sans KR',sans-serif;letter-spacing:.06em}
 .tv[data-theme=classic] #tv-play::after{content:'일시정지'}
 .tv[data-theme=classic] #tv-play.paused::after{content:'재생'}
+.tv[data-theme=classic] #tv-jump{background:linear-gradient(#e07b12,#9e4c04)}
+.tv[data-theme=classic] #tv-jump::after{content:'간주점프'}
 .tv[data-theme=classic] #tv-skip{background:linear-gradient(#e2424c,#a51d27)}
 .tv[data-theme=classic] #tv-skip::after{content:'다음곡'}
 .tv[data-theme=classic] #tv-guide::after{content:'가이드'}
@@ -147,7 +149,7 @@
 .tv[data-theme=classic] .osd-icon{display:none}
 .tv[data-theme=classic] .osd-text{flex-direction:row;align-items:center;gap:calc(1.4*var(--u));padding:0 calc(1.8*var(--u)) 0 0}
 .tv[data-theme=classic] .osd-text small{align-self:stretch;display:grid;place-items:center;padding:0 calc(1.6*var(--u));background:var(--yellow);color:#1b1f5a;font:400 calc(2.8*var(--u)) 'Black Han Sans',sans-serif;letter-spacing:0;text-transform:none;white-space:nowrap}
-.tv[data-theme=classic] .osd-text span{max-width:46vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:calc(1*var(--u)) 0;font:400 calc(3*var(--u)) 'Share Tech Mono',monospace;color:var(--lcd-on);text-shadow:0 0 .35em #2ab4ffaa}
+.tv[data-theme=classic] .osd-text span{max-width:46vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:calc(1*var(--u)) 0;font:400 calc(3*var(--u)) 'Share Tech Mono',monospace,'IBM Plex Sans KR','Noto Sans CJK KR',sans-serif;color:var(--lcd-on);text-shadow:0 0 .35em #2ab4ffaa}
 .tv[data-theme=classic] .osd-meter{width:calc(14*var(--u));height:calc(2.8*var(--u));margin:0;border-radius:0;background:#16224a;-webkit-mask:repeating-linear-gradient(90deg,#000 0 calc(1.3*var(--u)),transparent calc(1.3*var(--u)) calc(1.7*var(--u)));mask:repeating-linear-gradient(90deg,#000 0 calc(1.3*var(--u)),transparent calc(1.3*var(--u)) calc(1.7*var(--u)))}
 .tv[data-theme=classic] .osd-meter i{border-radius:0;background:var(--cyan)}
 .tv[data-theme=classic] .osd.in{animation:classic-osd-in .25s ease-out both}

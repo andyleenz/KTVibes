@@ -5,6 +5,7 @@ Notable changes to KTVibes. To get the latest version, see [Updating](README.md#
 ## [Unreleased]
 
 ### Added
+- Intro and interlude jump (Skip intro / Skip break in Default, 간주점프 in Classic) on the remote, lyrics view, and TV (or press J on the TV): jumps straight to where the count-in dots begin, and notifies without interrupting playback during singing or when lyrics are about to start.
 - Download videos, in the remote's settings under Screen: turn it off to skip music videos for new songs on a slow connection. Videos already downloaded still play. The choice is kept across restarts. *(Suggested by [Felix Kaspar](https://github.com/LaserKaspar).)*
 
 ### Changed

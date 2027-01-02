@@ -202,7 +202,7 @@ body:has(#enable:not([hidden])) #tv-bottom{visibility:hidden}@media (max-height:
 .tv:not([data-theme=classic]) .tv-bottom{position:fixed;left:var(--bar-in);right:var(--bar-in);bottom:22px;gap:12px;padding:8px 136px 8px 10px;border-radius:999px}
 .tv.has-video:not([data-theme=classic]) .tv-bottom{background:var(--glass);border-color:var(--glass-line)}
 .tv:not([data-theme=classic]) .tv-controls{display:contents}
-.tv:not([data-theme=classic]) #tv-play{order:1}.tv:not([data-theme=classic]) #tv-skip{order:2}.tv:not([data-theme=classic]) .tv-bottom .time{order:3}.tv:not([data-theme=classic]) #tv-guide{order:4}.tv:not([data-theme=classic]) .tv-controls label{order:5}
+.tv:not([data-theme=classic]) #tv-play{order:1}.tv:not([data-theme=classic]) :is(#tv-jump,#tv-skip){order:2}.tv:not([data-theme=classic]) .tv-bottom .time{order:3}.tv:not([data-theme=classic]) #tv-guide{order:4}.tv:not([data-theme=classic]) .tv-controls label{order:5}
 .tv:not([data-theme=classic]) .tv-bottom .time{height:28px;padding:0 18px 0 6px;border-right:1px solid var(--glass-line);font-size:15px;color:var(--mut);font-variant-numeric:tabular-nums}
 .tv:not([data-theme=classic]) .tv-bottom::after{content:'';position:absolute;right:122px;top:50%;width:1px;height:28px;translate:0 -50%;background:var(--glass-line)}
 .tv:not([data-theme=classic]) .tv-controls label{margin-left:6px;font-size:15px;color:var(--mut)}
