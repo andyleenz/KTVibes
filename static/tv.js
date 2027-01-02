@@ -118,8 +118,9 @@ function relayout(){shownPair='';lyricsPositioned=false;splitDone=false;lastClea
 // A backing-vocal line "(…)" keeps the lead line it is sung over on screen.
 const GAP=5,HOLD=1,LEAD=1.5;  // seconds: a break this long clears the screen, HOLD after the last line ends; LEAD: least warning before a line is sung
 const startOf=i=>lyrics[i]?(lyrics[i].start??lyrics[i].t):Infinity;
-const endOf=i=>lyrics[i]?.units?.at(-1)?.[2]??startOf(i+1);
-const breakAfter=i=>i>=0&&startOf(i+1)-endOf(i)>GAP;
+const endOf=i=>lyrics[i]?.units?.at(-1)?.[2]??(lyrics[i]?.text?startOf(i+1):startOf(i));
+const lineEnd=i=>{const lead=lyrics[i]?.over;return Math.max(endOf(i),lead!=null?endOf(lead):-Infinity);};
+const breakAfter=i=>i>=0&&startOf(i+1)-lineEnd(i)>GAP;
 function twoLines(index,time){
  if(firstLine<0)return;
  if(!splitDone&&$('lyrics').clientWidth){splitDone=true;fitSong();if(splitLong()){activeLine=-1;lyricsPositioned=false;return;}}
@@ -255,7 +256,7 @@ function dial(digits){
 function reserved(){$('cb-dial').hidden=true;showAttractDial('');}
 function placeLyrics(list){
  lyrics=list;firstLine=lyrics.findIndex(line=>line.text);$('lyrics').replaceChildren();
- slots=[];wipes=[];let slot=0;lyrics.forEach((line,i)=>{if(breakAfter(i-1))slot=0;slots[i]=slot;slot^=1;});
+ slots=[];wipes=[];let slot=0;lyrics.forEach((line,i)=>{if(breakAfter(i-1))slot=0;if(line.over!=null&&slots[line.over]!=null){slots[i]=slots[line.over]^1;slot=slots[line.over];}else{slots[i]=slot;slot^=1;}});
  const readings=(latin,hangul,jyutping,kana)=>{const rt=el('rt');rt.append(el('span',latin||'','latin'),el('span',jyutping||'','jyutping'),el('span',hangul||'','hangul'),el('span',kana||'','kana'));return rt;};
  lyrics.forEach((line,i)=>{
   const p=el('p',line.units?undefined:line.text||'♪','lyric'),units=line.units||[],rts=[];p.dir='auto';p.dataset.slot=slots[i];
@@ -368,7 +369,7 @@ function frame(now){
    // Each song starts at the beginning, without inheriting the previous scroll.
    // A backing-vocal line "(…)" is sung over the lead line, so the lead stays lit and centered under it.
    const leadLine=lines[index]?.over??index,echoing=leadLine!==index;
-   const cleared=index>=0&&breakAfter(index)&&time>Math.max(endOf(index),echoing?endOf(leadLine):0)+HOLD;
+   const cleared=index>=0&&breakAfter(index)&&time>lineEnd(index)+HOLD;
    const wipeLine=n=>{const units=lines[n]?.units,wipe=wipes[n],fill=(from,to)=>Math.max(0,Math.min(1,(time-from)/Math.max(.05,to-from)));if(!units||!wipe)return;units.forEach(([,from,to],i)=>wipe.spans[i]?.style.setProperty('--p',fill(from,to)));for(const [rt,from,to] of wipe.rts)rt.style.setProperty('--p',fill(from,to));};
    if(!waiting&&(!lyricsPositioned||index!==activeLine||cleared!==lastCleared)){
     const firstPosition=!lyricsPositioned;
@@ -394,7 +395,7 @@ function frame(now){
    document.body.classList.toggle('intro',!waiting&&cardEnd>=3&&time<cardEnd);
    $('lyrics').classList.toggle('waiting',remaining>COUNT_IN);
    // Two-line mode counts in again after an instrumental break.
-   const resume=state.lyric_mode==='two'&&breakAfter(index)?index+1:firstLine,left=startOf(resume)-time;
+   const resume=state.lyric_mode==='two'&&cleared?index+1:firstLine,left=startOf(resume)-time;
    const dots=left>0&&left<=COUNT_IN?'●'.repeat(Math.min(3,Math.ceil(left))):'';
    const dotted=$('lyrics').children[resume];
    if(counting&&counting!==dotted)counting.dataset.dots='';

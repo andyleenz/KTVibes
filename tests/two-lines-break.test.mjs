@@ -7,9 +7,10 @@ const {twoLinesPair}=await import('../static/shared.js');
 
 function helpers(lines,gap=5){
  const startOf=i=>lines[i]?(lines[i].start??lines[i].t):Infinity;
- const endOf=i=>lines[i]?.units?.at(-1)?.[2]??startOf(i+1);
- const breakAfter=i=>i>=0&&startOf(i+1)-endOf(i)>gap;
- return {startOf,endOf,breakAfter};
+ const endOf=i=>lines[i]?.units?.at(-1)?.[2]??(lines[i]?.text?startOf(i+1):startOf(i));
+ const lineEnd=i=>{const lead=lines[i]?.over;return Math.max(endOf(i),lead!=null?endOf(lead):-Infinity);};
+ const breakAfter=i=>i>=0&&startOf(i+1)-lineEnd(i)>gap;
+ return {startOf,endOf,lineEnd,breakAfter};
 }
 
 test('keeps the previous finished line up before a break or song end, then clears both after HOLD',()=>{
@@ -77,4 +78,25 @@ test('keeps backing vocal paired with its lead before a break, then clears both 
  const hl=helpers(leadLong);
  assert.deepEqual(twoLinesPair(leadLong,0,1,15.5,hl.startOf,hl.endOf,hl.breakAfter), [0,1]);
  assert.deepEqual(twoLinesPair(leadLong,0,1,17.2,hl.startOf,hl.endOf,hl.breakAfter), []);
+});
+
+test('pairs consecutive backing vocals with their shared lead and handles empty break markers',()=>{
+ const multiEcho=[
+  {t:10,text:'lead',units:[['lead',10,16]]},
+  {t:11,text:'(e1)',over:0,units:[['(e1)',11,12.5]]},
+  {t:13,text:'(e2)',over:0,units:[['(e2)',13,14]]},
+  {t:25,text:'next',units:[['next',25,28]]},
+ ];
+ const hm=helpers(multiEcho);
+ assert.deepEqual(twoLinesPair(multiEcho,0,2,15.5,hm.startOf,hm.endOf,hm.breakAfter), [0,2]);
+ assert.deepEqual(twoLinesPair(multiEcho,0,2,17.2,hm.startOf,hm.endOf,hm.breakAfter), []);
+ const withBlank=[
+  {t:10,text:'a',units:[['a',10,12]]},
+  {t:12,text:''},
+  {t:25,text:'b',units:[['b',25,28]]},
+ ];
+ const hb=helpers(withBlank);
+ assert.equal(hb.endOf(1),12);
+ assert.equal(hb.breakAfter(1),true);
+ assert.deepEqual(twoLinesPair(withBlank,0,1,14,hb.startOf,hb.endOf,hb.breakAfter), []);
 });
