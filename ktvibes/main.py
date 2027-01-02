@@ -31,9 +31,14 @@ async def lifespan(app):
     try:
         yield
     finally:
-        for ws in list(state.clients):
+        with suppress(Exception):
+            state.save()
+        if state.clients:
             with suppress(Exception):
-                await ws.close(code=1001)
+                await asyncio.wait_for(
+                    asyncio.gather(*(ws.close(code=1001) for ws in list(state.clients)), return_exceptions=True),
+                    timeout=1.0,
+                )
         task.cancel()
         with suppress(asyncio.CancelledError, TimeoutError):
             await asyncio.wait_for(task, timeout=2)

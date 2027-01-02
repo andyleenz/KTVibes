@@ -521,3 +521,28 @@ class PlayNextTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([(i['id'], i['number']) for i in state.upcoming], [('bbbbbbbbbbb', 10002), ('aaaaaaaaaaa', 10001)])
             with self.assertRaisesRegex(ValueError, 'already in the queue'):
                 await state.control({'action': 'reserve', 'number': 10001})
+
+    async def test_lifespan_shutdown_saves_state_and_closes_clients_concurrently(self):
+        import json
+        from ktvibes import main
+        from ktvibes.queue import State
+        closed = []
+        class FastWS:
+            async def close(self, code=1000):
+                closed.append(code)
+        class HangingWS:
+            async def close(self, code=1000):
+                await asyncio.Event().wait()
+        async def idle_worker(*args):
+            await asyncio.Event().wait()
+        with tempfile.TemporaryDirectory() as temp:
+            st = State()
+            st.current = {**State.entry('aaaaaaaaaaa', 'IU', 'Song'), 'status': 'ready', 'duration': 200}
+            st.position = 42.5
+            with patch.object(main, 'state', st), patch.object(main, 'CACHE', Path(temp)), patch.object(main.worker, 'run', idle_worker):
+                async with main.lifespan(main.app):
+                    st.clients = {HangingWS(): 'remote', FastWS(): 'tv'}
+                    st.position = 77.25
+                saved = json.loads((Path(temp) / 'queue.json').read_text(encoding='utf-8'))
+                self.assertEqual(saved['current']['position'], 77.25)
+                self.assertEqual(closed, [1001])
