@@ -64,3 +64,21 @@ export function livePosition(s,now=Date.now()/1000){
  if(!s.current)return 0;
  return Math.min(Math.max(s.floor,predicted(s,now)),s.current.duration||Infinity);
 }
+// Overlapping lines: keep the previous line active and wiping until its last word finishes,
+// and hold it briefly in two-line mode unless the line after next needs its slot sooner.
+export function isOverlapping(index,time,endOf,breakAfter){
+ return index>0&&time<endOf(index-1)&&!breakAfter(index-1);
+}
+export function keepPrevShown(index,time,startOf,endOf,breakAfter,lead=1.5,grace=0.25){
+ if(index<=0||breakAfter(index-1))return false;
+ const prevEnd=endOf(index-1);
+ return time<prevEnd||(time<prevEnd+grace&&time<startOf(index+1)-lead);
+}
+export function activeLineSet(lines,index,time,endOf,breakAfter){
+ if(index<0||index>=lines.length)return [];
+ const set=[],leadLine=lines[index]?.over??index;
+ if(isOverlapping(index,time,endOf,breakAfter))set.push(index-1);
+ if(leadLine!==index&&!set.includes(leadLine))set.push(leadLine);
+ if(!set.includes(index))set.push(index);
+ return set;
+}

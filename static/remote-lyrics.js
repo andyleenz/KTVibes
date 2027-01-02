@@ -6,8 +6,8 @@ let state=null,send=null,lines=[],loaded='',frame=0,manual=0,lineEls=[],unitEls=
 const view=$('lyrics-view'),list=$('lv-lines'),scroller=$('lv-scroll'),positionEl=$('lv-position'),fillEl=$('lv-fill');
 const setY=v=>{y=Math.min(0,v);list.style.transform=`translateY(${y}px)`;};
 
-const startOf=i=>lines[i]?.units?.[0]?.[1]??lines[i]?.t??Infinity;
-const endOf=i=>lines[i]?.units?.at(-1)?.[2]??startOf(i+1);
+const startOf=i=>lines[i]?(lines[i].start??lines[i].units?.[0]?.[1]??lines[i].t):Infinity;
+const endOf=i=>lines[i]?.units?.at(-1)?.[2]??(lines[i]?.text?startOf(i+1):startOf(i));
 
 function build(){
  lineEls=[];unitEls=[];shown=null;setY(0);
@@ -43,15 +43,17 @@ function tick(){
  let place=-1;for(let i=0;i<lines.length;i++){if(startOf(i)<=time)place=i;else break;}
  // A sung line stays lit through a pause until the next one starts; only an instrumental break (4s past its last
  // word) dims it, and once dimmed it stays dim.
- const gap=place>=0&&time>endOf(place)+4;
- if(shown!==`${place}${gap}`){
-  shown=`${place}${gap}`;
-  lineEls.forEach((p,i)=>{p.className=i===place&&!gap?'now':i<=place?'past':i===place+1?'next':'';});
-  if(Date.now()>manual&&lineEls[place])setY(scroller.clientHeight*.3-lineEls[place].offsetTop);
+ const lead=place>=0?(lines[place]?.over??place):-1;
+ const lastEnd=place>=0?Math.max(endOf(place),lead!==place?endOf(lead):-Infinity):0;
+ const gap=place>=0&&time>lastEnd+4,overlap=place>0&&time<endOf(place-1);
+ if(shown!==`${place}:${lead}:${gap}:${overlap}`){
+  shown=`${place}:${lead}:${gap}:${overlap}`;
+  lineEls.forEach((p,i)=>{const active=!gap&&(i===place||i===lead)||(overlap&&i===place-1);p.className=active?'now':i<=place?'past':i===place+1?'next':'';});
+  if(Date.now()>manual&&lineEls[lead>=0?lead:place])setY(scroller.clientHeight*.3-lineEls[lead>=0?lead:place].offsetTop);
  }
  // Words: sung, the one being sung (filled left to right), and the rest dimmed.
- const range=[Math.max(0,place-1),Math.min(lines.length-1,place+1)];
- for(let i=range[0];i<=range[1];i++){
+ const touched=new Set([lead,Math.max(0,place-1),Math.max(0,place),Math.min(lines.length-1,place+1)].filter(i=>i>=0&&i<lines.length));
+ for(const i of touched){
   const units=lines[i].units;if(!units)continue;
   units.forEach(([,from,to],n)=>{
    const span=unitEls[i][n],cls=to<=time?'w sung':from<=time?'w cur':'w';
