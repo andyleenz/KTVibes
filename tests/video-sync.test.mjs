@@ -31,4 +31,13 @@ test('hard-seeks only for large drift after 3s cooldown',()=>{
  assert.ok(Math.abs(cooling.rate-1.06)<1e-9);
  assert.deepEqual(videoSyncAction(10,14,4,false,3000,0,1),{seek:true,rate:1});
  assert.deepEqual(videoSyncAction(14,10,4,false,5000,1000,1),{seek:true,rate:1});
+ assert.deepEqual(videoSyncAction(0,10,4,false,500,-Infinity,1),{seek:true,rate:1});
+});
+
+test('uses hysteresis to hold playbackRate nudge down to 0.04s without chattering',()=>{
+ const holding=videoSyncAction(10,10.12,4,false,5000,0,1,1.06);
+ assert.equal(holding.seek,false);
+ assert.ok(Math.abs(holding.rate-1.06)<1e-9);
+ assert.deepEqual(videoSyncAction(10,10.04,4,false,5000,0,1,1.06),{seek:false,rate:1});
+ assert.deepEqual(videoSyncAction(10.12,10,4,false,5000,0,1,1.06),{seek:false,rate:1});
 });

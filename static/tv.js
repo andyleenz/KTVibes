@@ -1,7 +1,7 @@
 import {$,el,connect,api,clock,throttle,prepLabel,syncRanges,REDUCED,thumbnail,newSongs,GUIDE_BADGES,prepStatus,videoSyncAction} from './shared.js';
 const music=$('instrumental'),voice=$('vocals'),video=$('backdrop');
 video.muted=true;
-let breather=0,guide,state,lyrics=[],firstLine=-1,stemGain=1,currentKey=null,context,musicGain,voiceGain,shifter,enabled=false,activeLine=-1,starting=false,generation=0,lastReport=0,seekTo=null,serverSkew=0,buffering=false,videoStarting=false,lastVideoSync=0,lyricsPositioned=false,lastSeek=0,shownPair='',fitKey='';
+let breather=0,guide,state,lyrics=[],firstLine=-1,stemGain=1,currentKey=null,context,musicGain,voiceGain,shifter,enabled=false,activeLine=-1,starting=false,generation=0,lastReport=0,seekTo=null,serverSkew=0,buffering=false,videoStarting=false,lastVideoSync=-Infinity,lyricsPositioned=false,lastSeek=0,shownPair='',fitKey='';
 const error=text=>$('tv-error').textContent=text;
 // This screen remembers its own display settings and restores them each time it (re)connects.
 const SETTINGS='ktvibes.tv-settings',SETTING_KEYS=['lyric_scale','vocal','guide','video_mode','lyric_mode'];let restoring=false;
@@ -81,7 +81,7 @@ function render(next){
  $('tv-bottom').hidden=!state.current;
  if((state.current?.key||null)!==currentKey){
   endScore();  // skipped: the score stays through the breather
-  generation++;music.pause();voice.pause();video.pause();starting=false;buffering=false;videoStarting=false;lastVideoSync=0;currentKey=state.current?.key||null;activeLine=-1;relayout();lastSeek=state.seek_id;$('lyrics').replaceChildren();$('lyrics').scrollTo({top:0,behavior:'instant'});error('');
+  generation++;music.pause();voice.pause();video.pause();starting=false;buffering=false;videoStarting=false;lastVideoSync=-Infinity;currentKey=state.current?.key||null;activeLine=-1;relayout();lastSeek=state.seek_id;$('lyrics').replaceChildren();$('lyrics').scrollTo({top:0,behavior:'instant'});error('');
   if(state.current){
    const item=state.current;
    video.hidden=!item.video;$('video-shade').hidden=!item.video;
@@ -286,7 +286,7 @@ function placeLyrics(list){
 }
 // Stems are stored scaled down to fit FLAC; the gain restores their original level.
 // Speed changes tempo only (the browser keeps pitch); the key shift is applied by the worklet.
-function applyTempo(){const speed=state?.speed??1;for(const media of [music,voice,video]){media.defaultPlaybackRate=speed;if(media.playbackRate!==speed)media.playbackRate=speed;}if(shifter)shifter.parameters.get('ratio').value=2**((state?.key??0)/12);}
+function applyTempo(){const speed=state?.speed??1;for(const media of [music,voice,video]){media.defaultPlaybackRate=speed;if((media!==video||video.paused)&&media.playbackRate!==speed)media.playbackRate=speed;}if(shifter)shifter.parameters.get('ratio').value=2**((state?.key??0)/12);}
 function applyGain(){applyTempo();if(!musicGain)return;musicGain.gain.value=(state?.music??1)*stemGain;voiceGain.gain.value=(state?.vocal??0.1)*stemGain;}
 // The theme can be picked before sound is on; it switches the whole room (TV and phones).
 // The whole start screen is the button: one click (or Enter) anywhere unlocks sound.
@@ -326,7 +326,7 @@ async function start(){
  if(starting||(finishedKey&&finishedKey===currentKey)||!music.paused||music.ended||music.readyState<3||voice.readyState<3)return;
  const token=generation;starting=true;
  try{
-  if(seekTo!==null){music.currentTime=seekTo;seekTo=null;}
+  if(seekTo!==null){music.currentTime=seekTo;seekTo=null;if(state?.current?.video&&video.readyState){lastVideoSync=performance.now();video.currentTime=music.currentTime;}}
   voice.currentTime=music.currentTime;
   await Promise.all([music.play(),voice.play()]);
   if(token===generation&&!state?.playing){music.pause();voice.pause();video.pause();}
@@ -354,7 +354,7 @@ function frame(now){
   const videoOn=showVideo()&&!waiting&&!buffering&&!music.paused&&state.playing;
   if(videoOn){
    const baseSpeed=state?.speed??1;
-   const sync=videoSyncAction(video.currentTime,music.currentTime,video.readyState,video.seeking,now,lastVideoSync,baseSpeed);
+   const sync=videoSyncAction(video.currentTime,music.currentTime,video.readyState,video.seeking,now,lastVideoSync,baseSpeed,video.playbackRate);
    if(sync.seek){lastVideoSync=now;video.currentTime=music.currentTime;}
    if(Math.abs(video.playbackRate-sync.rate)>0.005)video.playbackRate=sync.rate;
    if(video.readyState>=2&&video.paused&&!video.ended&&!videoStarting&&!video.seeking){videoStarting=true;const token=generation;video.play().catch(()=>{if(token===generation)video.hidden=true;}).finally(()=>{if(token===generation)videoStarting=false;});}
