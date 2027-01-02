@@ -414,10 +414,51 @@ def shift_lines(lines: list[dict], shift: float) -> list[dict]:
     return lines
 
 ECHO = re.compile(r"^\s*[(（][^()（）]*[)）]\s*$")
+TRAILING_ECHO = re.compile(r"^(.*\S)\s*([(（][^()（）]+[)）])\s*$")
 
 def echo(line: dict) -> bool:
     """A line wholly in brackets is a backing vocal ("(Caught in the undertow)"), often sung over the lead line."""
     return bool(ECHO.match(line.get("text") or ""))
+
+def is_standalone_echo(lines: list[dict], index: int, min_gap: float = 1.2) -> bool:
+    """True when a wholly parenthesized line sits in its own sequential LRC slot rather than overlapping a neighbor."""
+    line = lines[index]
+    if not echo(line) or line.get("split_echo"):
+        return False
+    prev_t = next((lines[j]["t"] for j in range(index - 1, -1, -1) if lines[j].get("text")), None)
+    next_t = next((lines[j]["t"] for j in range(index + 1, len(lines)) if lines[j].get("text")), None)
+    if prev_t is not None and line["t"] - prev_t < min_gap:
+        return False
+    if next_t is not None and next_t - line["t"] < min_gap:
+        return False
+    return True
+
+def split_echoes(lines: list[dict]) -> list[dict]:
+    """Split a trailing multi-word or 3+ CJK/Hangul parenthesized backing vocal into its own echo line."""
+    out: list[dict] = []
+    for index, line in enumerate(lines):
+        text = line.get("text") or ""
+        if not text or line.get("exact") or echo(line):
+            out.append(line)
+            continue
+        match = TRAILING_ECHO.match(text)
+        if not match:
+            out.append(line)
+            continue
+        lead, bracket = match.group(1).strip(), match.group(2).strip()
+        inner = bracket[1:-1].strip()
+        has_lead = bool(re.search(rf"[A-Za-z0-9{CJK}]", lead))
+        is_substantive = len(inner.split()) >= 2 or len(re.findall(rf"[{CJK}]", inner)) >= 3
+        if not has_lead or not is_substantive:
+            out.append(line)
+            continue
+        lead_w = sum(weight(u) for u in split_units(lead)) or 1
+        inner_w = sum(weight(u) for u in split_units(inner)) or 1
+        end_t = line_end(lines, index)
+        echo_t = round(line["t"] + max(0.0, end_t - line["t"]) * (lead_w / (lead_w + inner_w)), 2)
+        out.append({**line, "text": lead})
+        out.append({"t": echo_t, "text": bracket, "split_echo": True})
+    return out
 
 def line_end(lines: list[dict], index: int, longest: float = 15) -> float:
     """Where a line's singing must end: the next lead line's stamp. A backing-vocal line overlaps the lead,
@@ -443,12 +484,17 @@ def line_starts(lines: list[dict], lead: float = 0.3) -> list[dict]:
         units = line.get("units")
         first = units[0][1] if units else line["t"]
         backing = echo(line)
-        start = min(max(first - lead if units else first, 0 if backing else previous_end), first)
+        overlapping = backing and (
+            bool(line.get("split_echo"))
+            or not units
+            or (lead_index is not None and first < previous_end)
+        )
+        start = min(max(first - lead if units else first, 0 if overlapping else previous_end), first)
         line["start"] = previous_start = round(max(start, previous_start), 2)
         line.pop("over", None)
-        if backing and lead_index is not None:
+        if overlapping and lead_index is not None:
             line["over"] = lead_index
-        elif not backing:
+        else:
             lead_index, previous_end = index, units[-1][2] if units else line["t"]
     return lines
 
@@ -465,13 +511,39 @@ def time_units(lines: list[dict], energy, hop: float = 0.05) -> list[dict]:
         if line.get("units") or not line["text"]:
             continue
         units = split_units(line["text"])
-        # Energy can't tell a backing vocal from the lead, so this estimate stops at any next line.
-        end = min(lines[index + 1]["t"] if index + 1 < len(lines) else line["t"] + 8, line["t"] + 15)
-        # LRC stamps often come before the previous line is finished: start after its last aligned word.
-        previous = lines[index - 1].get("units") if index and not echo(line) else None
-        start = min(max(line["t"], previous[-1][2] if previous else 0), end - 0.5) if end - line["t"] > 0.5 else line["t"]
+        backing = echo(line)
+        if index + 1 < len(lines):
+            next_line = lines[index + 1]
+            next_units = next_line.get("units")
+            next_boundary = max(next_line["t"], next_units[0][1]) if next_units else next_line["t"]
+        else:
+            next_boundary = line["t"] + 8
+        if backing:
+            prev = lines[index - 1].get("units") if index else None
+            start = round(max(line["t"], prev[-1][2] - 0.3), 2) if prev else line["t"]
+            natural = min(4.5, max(1.8, sum(weight(u) for u in units) * 0.35))
+            audio_end = len(energy) * hop if len(energy) else start + natural
+            if next_boundary - start >= 1.5:
+                end = min(audio_end, next_boundary, start + natural + 1.0)
+            else:
+                end = min(audio_end, max(min(next_boundary, start + natural + 1.0), start + natural))
+        else:
+            end = min(next_boundary, line["t"] + 15)
+            # LRC stamps often come before the previous line is finished: start after its last aligned word.
+            previous = lines[index - 1].get("units") if index else None
+            start = min(max(line["t"], previous[-1][2] if previous else 0), end - 0.5) if end - line["t"] > 0.5 else line["t"]
         window = energy[int(start / hop): max(int(start / hop) + 1, int(end / hop))]
         active = window > max(floor, float(np.percentile(window, 90)) * 0.25) if len(window) else window
+        if not backing and previous and start <= previous[-1][2] + 0.1 and len(active) >= 20:
+            tail_n = max(1, int(round(0.4 / hop)))
+            gap_n = max(1, int(round(0.5 / hop)))
+            total_act = int(active.sum())
+            for g0 in range(min(tail_n + 1, len(active) - gap_n)):
+                if not active[g0:g0 + gap_n].any():
+                    if int(active[g0 + gap_n:].sum()) >= max(4, (total_act * 3) // 4):
+                        active = active.copy()
+                        active[:g0 + gap_n] = False
+                    break
         if active.sum() < 4:
             active = np.ones(max(1, int(min(end - start, len(units) * 0.4) / hop)), bool)
         clock = np.cumsum(active) * hop  # singing time elapsed at each frame end
@@ -482,7 +554,17 @@ def time_units(lines: list[dict], energy, hop: float = 0.05) -> list[dict]:
             # "left": frame where this point is reached (a unit ends when its singing finishes).
             frame = int(np.searchsorted(clock, fraction * total + (1e-9 if side == "right" else -1e-9), side))
             return round(start + min(frame, len(clock) - 1) * hop + (hop if side == "left" else 0), 2)
-        line["units"] = [[unit, at(weights[i], "right") if i else start, at(weights[i + 1], "left")] for i, unit in enumerate(units)]
+        timed = []
+        for i, unit in enumerate(units):
+            if weights[i + 1] == 0:
+                u_start = u_end = at(0.0, "right")
+            elif weights[i + 1] == weights[i]:
+                u_start = u_end = at(weights[i], "left")
+            else:
+                u_start = at(weights[i], "right")
+                u_end = max(u_start, at(weights[i + 1], "left"))
+            timed.append([unit, u_start, u_end])
+        line["units"] = timed
     return lines
 
 def variants(name: str) -> list[str]:
