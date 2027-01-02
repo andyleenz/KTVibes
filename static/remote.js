@@ -338,23 +338,25 @@ function dragHandlers(row,grip){
  for(const type of ['pointermove','pointerup','pointercancel'])row.addEventListener(type,cancel);
 }
 function startDrag(row,e){
- if(dragging)return;
- const rows=[...$('queue').children].filter(r=>r.dataset.key&&r.getBoundingClientRect().height>0),from=rows.indexOf(row),boxes=rows.map(r=>r.getBoundingClientRect());
- dragging={row,from,to:from,y:e.clientY,rows,boxes,height:boxes[from].height};
+ if(dragging||!row.isConnected)return;
+ const rows=[...$('queue').children].filter(r=>r.dataset.key&&r.getBoundingClientRect().height>0),from=rows.indexOf(row);
+ if(from<0)return;
+ const boxes=rows.map(r=>r.getBoundingClientRect());
+ dragging={row,from,to:from,y:e.clientY,scrollY,rows,boxes,height:boxes[from].height};
  row.classList.add('lifted');row.dataset.dragged='1';for(const r of rows)if(r!==row)r.classList.add('shifting');
  haptic(15);
  addEventListener('pointermove',onDrag);addEventListener('pointerup',endDrag,{once:true});addEventListener('pointercancel',endDrag,{once:true});
 }
 function onDrag(e){
- const d=dragging,dy=e.clientY-d.y;d.row.style.translate=`0 ${dy}px`;
+ // Scroll when dragging near the top or bottom edge.
+ if(e.clientY<80)scrollBy(0,-8);else if(e.clientY>innerHeight-110)scrollBy(0,8);
+ const d=dragging,dy=e.clientY-d.y+(scrollY-d.scrollY);d.row.style.translate=`0 ${dy}px`;
  const middle=d.boxes[d.from].top+d.height/2+dy;
  let to=d.boxes.findIndex(box=>middle<box.top+box.height/2);if(to<0)to=d.rows.length-1;else if(to>d.from)to--;
  if(to!==d.to){
   d.to=to;haptic(5);
   d.rows.forEach((r,i)=>{if(r===d.row)return;const shift=d.from<to&&i>d.from&&i<=to?-d.height:d.from>to&&i<d.from&&i>=to?d.height:0;r.style.transform=shift?`translateY(${shift}px)`:'';});
  }
- // Scroll when dragging near the top or bottom edge.
- if(e.clientY<80)scrollBy(0,-8);else if(e.clientY>innerHeight-110)scrollBy(0,8);
 }
 function endDrag(){
  const d=dragging;removeEventListener('pointermove',onDrag);removeEventListener('pointerup',endDrag);removeEventListener('pointercancel',endDrag);

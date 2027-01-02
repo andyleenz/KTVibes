@@ -33,3 +33,18 @@ test('endDrag sends computed order directly instead of calling move() after muta
  assert.ok(body.includes("send({action:'reorder',keys:order})"));
  assert.ok(!body.includes('move('),'endDrag must not call move() on already-reordered state');
 });
+
+test('startDrag guards detached or missing rows and onDrag compensates for auto-scroll',()=>{
+ const src=fs.readFileSync(new URL('../static/remote.js',import.meta.url),'utf8');
+ const sStart=src.indexOf('function startDrag(');
+ const oStart=src.indexOf('function onDrag(');
+ const eStart=src.indexOf('function endDrag()');
+ assert.ok(sStart>=0&&oStart>sStart&&eStart>oStart,'drag helpers found');
+ const startBody=src.slice(sStart,oStart);
+ const onBody=src.slice(oStart,eStart);
+ assert.ok(startBody.includes('!row.isConnected'),'startDrag ignores detached rows');
+ assert.ok(startBody.includes('if(from<0)return;'),'startDrag guards missing rows');
+ assert.ok(startBody.includes('scrollY'),'startDrag records initial scrollY');
+ assert.ok(onBody.indexOf('scrollBy(0,8)')<onBody.indexOf('scrollY-d.scrollY'),'onDrag scrolls before computing dy');
+ assert.ok(onBody.includes('e.clientY-d.y+(scrollY-d.scrollY)'),'onDrag includes scroll delta');
+});
