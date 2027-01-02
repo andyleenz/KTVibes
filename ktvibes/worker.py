@@ -108,6 +108,8 @@ def redetect_voices(folder: Path, lines: list[dict]) -> list[dict]:
     lrc_path = folder / "lyrics.lrc"
     if lrc_path.is_file():
         parsed = lyrics.parse_lrc(lrc_path.read_text(encoding="utf-8"))
+        if hasattr(lyrics, "split_echoes"):
+            parsed = lyrics.split_echoes(parsed)
         if len(parsed) == len(fresh) and any(p.get("voice") for p in parsed):
             for line, src in zip(fresh, parsed):
                 if src.get("voice") and line.get("text"):
@@ -135,6 +137,8 @@ def timed_lyrics(folder: Path, raw: str, samples_path: Path, lines: list[dict], 
                 for line in lines_cached:
                     line.pop("voice", None)
                 parsed = lyrics.parse_lrc(raw)
+                if hasattr(lyrics, "split_echoes"):
+                    parsed = lyrics.split_echoes(parsed)
                 if len(parsed) == len(lines_cached) and any(p.get("voice") for p in parsed):
                     for line, src in zip(lines_cached, parsed):
                         if src.get("voice") and line.get("text"):

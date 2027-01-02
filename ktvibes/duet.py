@@ -10,6 +10,7 @@ import logging
 import math
 import os
 import re
+import shutil
 import threading
 import urllib.request
 from pathlib import Path
@@ -93,9 +94,16 @@ def _ensure_weights() -> Path:
     tmp = path.with_suffix(".tmp")
     log.info("Downloading duet speaker model to %s", path)
     req = urllib.request.Request(WEIGHTS_URL, headers={"User-Agent": "KTVibes"})
-    with urllib.request.urlopen(req, timeout=120) as resp:
-        tmp.write_bytes(resp.read())
-    tmp.replace(path)
+    try:
+        with urllib.request.urlopen(req, timeout=120) as resp, open(tmp, "wb") as out:
+            shutil.copyfileobj(resp, out, length=1024 * 1024)
+        tmp.replace(path)
+    except Exception:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
     return path
 
 
@@ -422,7 +430,7 @@ def _load():
                 import torch
                 path = _ensure_weights()
                 model = _build_ecapa()
-                ckpt = torch.load(path, map_location="cpu", weights_only=False)
+                ckpt = torch.load(path, map_location="cpu", weights_only=True)
                 if isinstance(ckpt, dict) and "state_dict" in ckpt:
                     ckpt = ckpt["state_dict"]
                 result = model.load_state_dict(ckpt, strict=False)
@@ -503,32 +511,31 @@ def _estimate_f0_rms_ac(wav: np.ndarray, sr: int = SR) -> tuple[float, float, fl
     hop = 320
     if len(wav) < win:
         return 0.0, -60.0, 0.0
-    n_frames = 1 + (len(wav) - win) // hop
     min_lag = int(sr / 650)
     max_lag = int(sr / 75)
-    f0s, rms_list, ac_peaks = [], [], []
+    frames = np.lib.stride_tricks.sliding_window_view(np.asarray(wav, dtype=np.float32), win)[::hop]
+    rms = np.sqrt(np.mean(frames ** 2, axis=1))
+    rms_db = 20.0 * math.log10(max(float(np.mean(rms)) if len(rms) else 0.0, 1e-6))
+    active = rms >= 0.01
+    if not np.any(active):
+        return 0.0, rms_db, 0.0
     hann = np.hanning(win).astype(np.float32)
-    for i in range(n_frames):
-        frame = wav[i * hop : i * hop + win]
-        rms = float(np.sqrt(np.mean(frame ** 2)))
-        rms_list.append(rms)
-        if rms < 0.01:
-            continue
-        spec = np.fft.rfft(frame * hann, n=2048)
-        ac = np.fft.irfft(np.abs(spec) ** 2, n=2048)[: max_lag + 1]
-        if ac[0] <= 1e-9:
-            continue
-        ac /= ac[0]
-        seg = ac[min_lag : max_lag + 1]
-        idx = int(np.argmax(seg))
-        peak = float(seg[idx])
-        if peak >= 0.45:
-            f0s.append(sr / (min_lag + idx))
-        if rms >= 0.015:
-            ac_peaks.append(peak)
-    rms_db = 20.0 * math.log10(max(float(np.mean(rms_list)) if rms_list else 0.0, 1e-6))
-    ac_med = float(np.median(ac_peaks)) if ac_peaks else 0.0
-    return (float(np.median(f0s)) if f0s else 0.0), rms_db, ac_med
+    active_frames = frames[active]
+    active_rms = rms[active]
+    spec = np.fft.rfft(active_frames * hann, n=2048, axis=1)
+    ac = np.fft.irfft(spec.real ** 2 + spec.imag ** 2, n=2048, axis=1)[:, : max_lag + 1]
+    ac0 = ac[:, 0]
+    valid = ac0 > 1e-9
+    if not np.any(valid):
+        return 0.0, rms_db, 0.0
+    seg = ac[valid, min_lag : max_lag + 1] / ac0[valid, None]
+    idx = np.argmax(seg, axis=1)
+    peaks = seg[np.arange(len(idx)), idx]
+    f0_mask = peaks >= 0.45
+    f0_med = float(np.median(sr / (min_lag + idx[f0_mask]))) if np.any(f0_mask) else 0.0
+    ac_mask = active_rms[valid] >= 0.015
+    ac_med = float(np.median(peaks[ac_mask])) if np.any(ac_mask) else 0.0
+    return f0_med, rms_db, ac_med
 
 
 def _estimate_f0_and_rms(wav: np.ndarray, sr: int = SR) -> tuple[float, float]:
@@ -586,14 +593,12 @@ def _cosine_silhouette(X: np.ndarray, labels: np.ndarray) -> float:
     return float(np.mean(sils))
 
 
-def _extract_features(lines: list[dict], samples: np.ndarray, rate: int) -> list[dict]:
+def _extract_features(lines: list[dict], samples: np.ndarray, rate: int, *, wav16: np.ndarray | None = None) -> list[dict]:
     import torch
-    import torchaudio
     import torchaudio.compliance.kaldi as kaldi
+    from . import lyrics as _lyrics
 
-    mono = samples.mean(axis=1) if samples.ndim == 2 else samples
-    mono = np.asarray(mono, dtype=np.float32)
-    wav = torchaudio.functional.resample(torch.from_numpy(mono), rate, SR).numpy() if rate != SR else mono
+    wav = _to_mono_16k(samples, rate) if wav16 is None else wav16
 
     meta_items, all_wins, ranges = [], [], []
     for idx, line in enumerate(lines):
@@ -661,7 +666,7 @@ def _extract_features(lines: list[dict], samples: np.ndarray, rate: int) -> list
             "rms_db": rms_db,
             "side_mid": side_mid,
             "ac_pk": ac_pk,
-            "over": line.get("over") is not None,
+            "over": bool(line.get("over") is not None or _lyrics.echo(line)),
         })
 
     if not all_wins:
@@ -1027,8 +1032,8 @@ def detect_with_status(lines: list[dict], samples: np.ndarray, rate: int, allow_
         return False
     if _normalize_lrc_voices(lines):
         return False
-    features = _extract_features(lines, samples, rate)
     wav16 = _to_mono_16k(samples, rate)
+    features = _extract_features(lines, samples, rate, wav16=wav16)
     _, pending = _assign_voices_with_gender(lines, features, wav16, allow_pending=allow_pending)
     return pending
 

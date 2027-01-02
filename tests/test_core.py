@@ -1494,3 +1494,32 @@ class DuetDetectionTests(unittest.TestCase):
             self.assertEqual([ln.get("voice") for ln in out], ["v1", "both"])
             persisted = json.loads((folder / "timed.json").read_text(encoding="utf-8"))
             self.assertNotIn("gender_pending", persisted)
+
+    def test_extract_features_marks_echo_lines_and_vectorized_f0(self):
+        import numpy as np
+        from unittest.mock import patch
+        from ktvibes import duet
+
+        sr = duet.SR
+        t = np.arange(sr, dtype=np.float32) / sr
+        tone = 0.5 * np.sin(2.0 * np.pi * 220.0 * t)
+        f0, rms_db, ac_pk = duet._estimate_f0_rms_ac(tone, sr)
+        self.assertAlmostEqual(f0, 220.0, delta=6.0)
+        self.assertGreater(ac_pk, 0.9)
+        self.assertGreater(rms_db, -15.0)
+        self.assertEqual(duet._estimate_f0_rms_ac(np.zeros(200, dtype=np.float32), sr), (0.0, -60.0, 0.0))
+
+        class FakeModel:
+            def __call__(self, x):
+                import torch
+                return torch.ones((len(x), 16), dtype=torch.float32)
+
+        lines = [
+            self._unit("Lead line", 0.0, 1.0),
+            self._unit("(echo line)", 0.0, 1.0),
+        ]
+        with patch.object(duet, "_load", return_value=FakeModel()):
+            feats = duet._extract_features(lines, tone, sr, wav16=tone)
+        self.assertEqual(len(feats), 2)
+        self.assertFalse(feats[0]["over"])
+        self.assertTrue(feats[1]["over"])
