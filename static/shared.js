@@ -64,3 +64,18 @@ export function livePosition(s,now=Date.now()/1000){
  if(!s.current)return 0;
  return Math.min(Math.max(s.floor,predicted(s,now)),s.current.duration||Infinity);
 }
+// Two-line display selection: keep the finished previous line in its swiped state before a break or song end,
+// and clear the screen HOLD seconds after the final line (or backing vocal + its lead) finishes.
+export function twoLinesPair(lyrics,firstLine,index,time,startOf,endOf,breakAfter,{hold=1,lead=1.5,countIn=3,keepPrev=false}={}){
+ if(firstLine<0)return [];
+ const over=index>=0?lyrics[index]?.over:null;
+ const groupEnd=index>=0?Math.max(endOf(index),over!=null?endOf(over):-Infinity):0;
+ let shown;
+ if(index<0)shown=[firstLine,firstLine+1];
+ else if(breakAfter(index)&&time>groupEnd+hold)shown=time<startOf(index+1)-countIn?[]:[index+1,index+2];
+ else if(over!=null)shown=[over,index];
+ else if(keepPrev)shown=[index-1,index];
+ else if(lyrics[index].continues&&time<Math.min(endOf(index),startOf(index+1)-lead))shown=[index-1,index];
+ else shown=breakAfter(index)?(index>0&&!breakAfter(index-1)?[index-1,index]:[index]):[index,index+1];
+ return shown.filter(i=>i>=0&&i<lyrics.length&&(i===shown.at(-1)||!breakAfter(i)));
+}
