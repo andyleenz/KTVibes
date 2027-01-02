@@ -416,13 +416,20 @@ function songRow(song){
  return row;
 }
 // Where each song sits on stage, in the queue, or in the active session's sung history.
-let session=null,placedShape;
+let session=null,activeShape,lastMinute;
 function markQueued(){
  if(!state)return;
  const now=serverNow(state),minute=Math.floor(now/60);
- const shape=JSON.stringify([minute,state.current?.id,state.current?.status,...state.upcoming.map(i=>[i.id,i.status]),...(state.sung||[]).map(s=>[s.id,s.at])]);
- if(shape===placedShape)return;placedShape=shape;
+ const shape=JSON.stringify([state.current?.id,state.current?.status,...state.upcoming.map(i=>[i.id,i.status]),...(state.sung||[]).map(s=>[s.id,s.at])]);
+ if(shape===activeShape&&minute===lastMinute)return;
+ const onlyMinute=shape===activeShape;
+ activeShape=shape;lastMinute=minute;
  session=compileSession(state,now);
+ if(onlyMinute){
+  for(const node of document.querySelectorAll('.song-row .sung')){const row=node.closest('.song-row');if(row)markRow(row);}
+  for(const node of document.querySelectorAll('.result[data-id] .sung-tag:not([hidden])')){const row=node.closest('.result[data-id]');if(row)markClassicRow(row);}
+  return;
+ }
  for(const row of document.querySelectorAll('.song-row'))markRow(row);
  for(const row of document.querySelectorAll('.result[data-id]'))markClassicRow(row);
 }

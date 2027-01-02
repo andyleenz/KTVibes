@@ -63,6 +63,7 @@ class State:
         self.played = {}  # video id -> unix time the song last went on stage
         self.played_meta = {}  # video id -> {"artist", "title"} fallback when no meta.json is on disk
         self._meta_cache = {}  # video id -> (mtime_ns, meta dict) to avoid re-reading on progress broadcasts
+        self._sung_cache = None  # (key, entries) cache for session_sung()
         self.audio = False  # the TV has enabled sound, so playback can actually start
         self.undo = None  # the last removal, for the remote's Undo toast
         self.saved_at = 0.0
@@ -119,14 +120,19 @@ class State:
 
     def session_sung(self, now: float | None = None) -> list[dict]:
         """Active-session plays with metadata so remotes can flag exact and near-identical songs."""
+        ts = time.time() if now is None else now
+        cache_key = (tuple(self.played.items()), self.current["id"] if self.current else None, int(ts // 15))
+        if self._sung_cache and self._sung_cache[0] == cache_key:
+            return [dict(entry) for entry in self._sung_cache[1]]
         out = []
-        for video_id, when in self.session_played(now).items():
+        for video_id, when in self.session_played(ts).items():
             meta = self._song_meta(video_id)
             entry = {"id": video_id, "at": when, "artist": meta["artist"], "title": meta["title"]}
             if meta.get("source_title"):
                 entry["raw"] = meta["source_title"]
             out.append(entry)
-        return out
+        self._sung_cache = (cache_key, out)
+        return [dict(entry) for entry in out]
 
     def snapshot(self, lyrics=True):
         """Lyrics are large and only the TV draws them, so broadcasts leave them out (see broadcast)."""

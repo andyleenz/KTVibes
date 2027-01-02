@@ -100,6 +100,9 @@ const EDITION_PATTERNS=[
  ['pt2',/\b(?:part|pt\.?)\s*(?:2|ii)\b/i],
  ['pt3',/\b(?:part|pt\.?)\s*(?:3|iii)\b/i],
 ];
+const QUALIFIER_SEG=/^(?:taylor'?s\s+version|from\s+the\s+vault|remaster(?:ed)?(?:\s+\d{4})?|\d{4}\s+remaster(?:ed)?|deluxe(?:\s+edition)?|expanded(?:\s+edition)?|bonus\s+track|explicit|clean|mono|stereo|anniversary(?:\s+edition)?|radio\s+edit|single\s+version|album\s+version)$/i;
+const HAS_CJK=/[\u1100-\u11ff\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff]/;
+const HAS_LATIN=/[a-z]/i;
 const CJK_RUN=/[\u1100-\u11ff\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff]+/g;
 const LATIN_RUN=/[a-z0-9][a-z0-9\s'&-]*/gi;
 function stripNoise(text){
@@ -127,10 +130,14 @@ function extractTitleKeys(text,keys=new Set()){
  if(!clean)return keys;
  addTitleKey(keys,clean,true);
  for(const seg of clean.split(/[()（）[\]【】/]+/)){
-  const t=seg.trim();if(!t)continue;
+  const t=seg.trim();if(!t||QUALIFIER_SEG.test(t))continue;
   addTitleKey(keys,t);
-  for(const m of t.matchAll(CJK_RUN))addTitleKey(keys,m[0]);
-  for(const m of t.matchAll(LATIN_RUN))addTitleKey(keys,m[0]);
+  if(HAS_CJK.test(t)&&HAS_LATIN.test(t)){
+   const cjk=(t.match(CJK_RUN)||[]).join('');
+   const latin=(t.match(LATIN_RUN)||[]).join(' ');
+   if(cjk)addTitleKey(keys,cjk);
+   if(latin)addTitleKey(keys,latin);
+  }
  }
  return keys;
 }
@@ -149,14 +156,18 @@ function extractArtist(artist){
  for(const seg of base.split(/[()（）[\]【】/]+/)){
   const t=seg.trim();if(!t)continue;
   push(t);
-  for(const m of t.matchAll(CJK_RUN))push(m[0]);
-  for(const m of t.matchAll(LATIN_RUN))push(m[0]);
+  if(HAS_CJK.test(t)&&HAS_LATIN.test(t)){
+   const cjk=(t.match(CJK_RUN)||[]).join('');
+   const latin=(t.match(LATIN_RUN)||[]).join(' ');
+   if(cjk)push(cjk);
+   if(latin)push(latin);
+  }
  }
  return {keys,raws};
 }
 function intersects(a,b){for(const v of a)if(b.has(v))return true;return false;}
 function matchesCombined(rawSide,knownSide){
- const hay=rawSide.cleanRaw.toLowerCase();
+ const hay=rawSide.lowerRaw??rawSide.cleanRaw.toLowerCase();
  if(!hay)return false;
  const isWord=ch=>/[a-z0-9]/i.test(ch||'');
  for(const art of knownSide.artistRaws){
@@ -171,7 +182,7 @@ function matchesCombined(rawSide,knownSide){
  return false;
 }
 export function songSignature(song){
- if(!song)return {id:'',editions:'',artists:new Set(),artistRaws:new Set(),titles:new Set(),cleanRaw:''};
+ if(!song)return {id:'',editions:'',artists:new Set(),artistRaws:new Set(),titles:new Set(),cleanRaw:'',lowerRaw:''};
  const artist=song.parsed?.artist??song.artist??'';
  const title=song.parsed?.title??song.title??'';
  const raw=song.raw??(song.parsed?song.title:'')??'';
@@ -180,7 +191,7 @@ export function songSignature(song){
  const cleanRaw=stripNoise(raw||title);
  const bracketed=cleanRaw.match(/【([^】]+)】/);
  if(bracketed)extractTitleKeys(bracketed[1],titles);
- return {id:song.id||'',editions:editionsOf(`${title} ${raw}`),artists,artistRaws,titles,cleanRaw};
+ return {id:song.id||'',editions:editionsOf(`${title} ${raw}`),artists,artistRaws,titles,cleanRaw,lowerRaw:cleanRaw.toLowerCase()};
 }
 export function sameSong(a,b){
  const sigA=a?.titles instanceof Set?a:songSignature(a);
@@ -196,18 +207,21 @@ export function compileSession(state,now=serverNow(state)){
  const stage=state?.current&&state.current.status!=='error'?{item:state.current,sig:songSignature(state.current)}:null;
  const queue=(state?.upcoming||[]).map((item,i)=>({item,n:i+1,sig:songSignature(item)})).filter(x=>x.item.status!=='error');
  const sung=activeSessionSung(state?.sung||[],now).map(entry=>({entry,sig:songSignature(entry)}));
+ if(!stage&&!queue.length&&!sung.length)return {lookup:()=>null};
+ const queueById=new Map();for(const q of queue)if(q.sig.id&&!queueById.has(q.sig.id))queueById.set(q.sig.id,q);
+ const sungById=new Map();for(const s of sung)if(s.sig.id&&!sungById.has(s.sig.id))sungById.set(s.sig.id,s);
  return {
   lookup(songOrSig){
    const sig=songOrSig?.titles instanceof Set?songOrSig:songSignature(songOrSig);
    if(sig.id){
     if(stage&&sig.id===stage.sig.id)return {kind:'stage',exact:true,item:stage.item};
-    const exactQ=queue.find(q=>sig.id===q.sig.id);
+    const exactQ=queueById.get(sig.id);
     if(exactQ)return {kind:'queue',exact:true,n:exactQ.n,item:exactQ.item};
    }
    if(stage&&sameSong(sig,stage.sig))return {kind:'stage',exact:false,item:stage.item};
    const fuzzyQ=queue.find(q=>sameSong(sig,q.sig));
    if(fuzzyQ)return {kind:'queue',exact:false,n:fuzzyQ.n,item:fuzzyQ.item};
-   const hit=(sig.id&&sung.find(s=>sig.id===s.sig.id))||sung.find(s=>sameSong(sig,s.sig));
+   const hit=(sig.id&&sungById.get(sig.id))||sung.find(s=>sameSong(sig,s.sig));
    if(hit)return {kind:'sung',exact:!!(sig.id&&sig.id===hit.sig.id),at:hit.entry.at,label:sungAgo(now-hit.entry.at,false),labelKo:sungAgo(now-hit.entry.at,true)};
    return null;
   },

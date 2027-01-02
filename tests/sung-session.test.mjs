@@ -51,6 +51,11 @@ test('sameSong guards against false positives across artists, editions, and shor
  assert.equal(sameSong({id:'a',artist:'Oasis',title:'Live Forever'},{id:'b',artist:'Oasis',title:'Live Forever (Live at Maine Road)'}),null);
  assert.ok(sameSong({id:'a',artist:'Oasis',title:'Live Forever',raw:'Oasis - Live Forever (Official Video)'},{id:'b',artist:'Oasis',title:'Live Forever',raw:'Oasis - Live Forever (Lyrics)'}));
  assert.equal(sameSong({id:'a',artist:'IU',title:'Love'},{id:'b',artist:'',title:'Stadium Love',raw:'Stadium Love'}),null);
+ assert.ok(sameSong({id:'a',artist:'Taylor Swift',title:"Love Story (Taylor's Version)"},{id:'b',artist:'Taylor Swift',title:'Love Story'}));
+ assert.equal(sameSong({id:'a',artist:'Taylor Swift',title:"Love Story (Taylor's Version)"},{id:'b',artist:'Taylor Swift',title:"All Too Well (Taylor's Version)"}),null);
+ assert.equal(sameSong({id:'a',artist:'BTS',title:'Intro: Persona'},{id:'b',artist:'BTS',title:'Intro: Singularity'}),null);
+ assert.equal(sameSong({id:'a',artist:'APRIL',title:'Oh! My Mistake'},{id:'b',artist:'APRIL',title:'Oh, Pretty Woman'}),null);
+ assert.equal(sameSong({id:'a',artist:'바비킴',title:'사랑, 그놈'},{id:'b',artist:'바비킴',title:'안녕 내 사랑'}),null);
 });
 
 test('activeSessionSung enforces 6h idle gap client-side',()=>{
