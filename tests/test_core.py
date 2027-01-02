@@ -1760,3 +1760,410 @@ class WhisperAlignTests(unittest.TestCase):
         ]
         lyrics.time_units(fb_lines, np.ones(int(50 / 0.05), dtype=np.float32))
         self.assertLessEqual(fb_lines[1]["units"][-1][2], 43.35)
+
+class LyricsPipelineGoalsTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        from ktvibes import lyrics
+        lyrics._probe_cache.clear()
+        lyrics._probe_rate_limited_until = 0.0
+
+    def tearDown(self):
+        from ktvibes import lyrics
+        lyrics._probe_cache.clear()
+        lyrics._probe_rate_limited_until = 0.0
+
+    def lrclib(self, answer):
+        import httpx
+        from ktvibes import lyrics
+        def handle(request):
+            status, body = answer(request.url.path, dict(request.url.params))
+            return httpx.Response(status, json=body)
+        return patch.object(lyrics, 'lrclib', lambda: httpx.AsyncClient(base_url='https://lrclib.net', transport=httpx.MockTransport(handle)))
+
+    async def test_plain_helpers_fetch_status_and_probe_cache_backoff(self):
+        import httpx
+        from ktvibes import lyrics
+
+        self.assertTrue(lyrics.has_plain_lyrics("Hello world\nSecond line"))
+        self.assertFalse(lyrics.has_plain_lyrics("...\n♪"))
+        parsed = lyrics.parse_plain("v1: Hello world\n\n[00:12.00] Second line")
+        self.assertEqual(parsed, [{'t': 0.0, 'text': 'Hello world', 'voice': 'v1'}, {'t': 0.0, 'text': 'Second line'}])
+        self.assertEqual(
+            lyrics.format_lrc([
+                {'t': 1.2, 'text': 'One', 'units': [['One', 59.999, 60.5]]},
+                {'t': 65.5, 'text': 'Two'},
+                {'t': 70.0, 'text': ''},
+            ]),
+            "[01:00.00] One\n[01:05.50] Two",
+        )
+
+        plain_rec = {'id': 11, 'artistName': 'Live', 'trackName': 'Purifier', 'duration': 200.0, 'plainLyrics': 'Line one\nLine two', 'syncedLyrics': None, 'instrumental': False}
+        synced_rec = {'id': 12, 'artistName': 'Live', 'trackName': 'Purifier', 'duration': 200.0, 'plainLyrics': 'Line one', 'syncedLyrics': '[00:05.00]Line one', 'instrumental': False}
+        inst_rec = {'id': 13, 'artistName': 'Polyphia', 'trackName': 'Playing God', 'duration': 204.0, 'plainLyrics': None, 'syncedLyrics': None, 'instrumental': True}
+
+        with self.lrclib(lambda path, params: (404, {}) if path == '/api/get' else (200, [plain_rec])):
+            res_plain = await lyrics.fetch('Live', 'Purifier', 200.0)
+        self.assertEqual((res_plain['status'], res_plain['raw'], res_plain['lines'], res_plain['record_id']), ('plain', '', [], 11))
+        self.assertEqual(res_plain['plain'], 'Line one\nLine two')
+
+        with self.lrclib(lambda path, params: (404, {}) if path == '/api/get' else (200, [plain_rec, synced_rec])):
+            res_synced = await lyrics.fetch('Live', 'Purifier', 200.0)
+        self.assertEqual((res_synced['status'], res_synced['raw'], res_synced['record_id']), ('synced', '[00:05.00]Line one', 12))
+
+        with self.lrclib(lambda path, params: (404, {}) if path == '/api/get' else (200, [inst_rec])):
+            res_inst = await lyrics.fetch('Polyphia', 'Playing God', 204.0)
+        self.assertEqual((res_inst['status'], res_inst['lines']), ('instrumental', []))
+
+        with self.lrclib(lambda path, params: (404, {}) if path == '/api/get' else (200, [])):
+            res_none = await lyrics.fetch('Nobody', 'Nothing', 180.0)
+        self.assertEqual((res_none['status'], res_none['lines']), ('none', []))
+
+        lyrics._probe_cache.clear()
+        calls = []
+        def get_hit(path, params):
+            calls.append(path)
+            return 200, synced_rec
+        with self.lrclib(get_hit):
+            self.assertEqual(await lyrics.probe('Live', 'Purifier', 200.0), 'synced')
+            self.assertEqual(await lyrics.probe('Live', 'Purifier', 200.0), 'synced')
+        self.assertEqual(calls, ['/api/get'])
+
+        calls.clear()
+        def fallback_plain(path, params):
+            calls.append(path)
+            return (404, {}) if path == '/api/get' else (200, [plain_rec])
+        with self.lrclib(fallback_plain):
+            self.assertEqual(await lyrics.probe('Live', 'Purifier', 201.0), 'plain')
+        self.assertEqual(calls, ['/api/get', '/api/search'])
+
+        def limited(request):
+            return httpx.Response(429, headers={'Retry-After': '10'}, json={})
+        with patch.object(lyrics, 'lrclib', lambda: httpx.AsyncClient(base_url='https://lrclib.net', transport=httpx.MockTransport(limited))):
+            self.assertEqual(await lyrics.probe('Other', 'Song', 180.0), 'unknown')
+        self.assertNotIn(lyrics._probe_key('Other', 'Song', 180.0), lyrics._probe_cache)
+
+    async def test_plain_alignment_and_transcription_gates(self):
+        from types import SimpleNamespace
+        import numpy as np
+        import torch
+        from ktvibes import align, whisper_align
+
+        lines = [
+            {'t': 0.0, 'text': 'A', 'units': [['A', 10.0, 12.0]]},
+            {'t': 0.0, 'text': 'B'},
+            {'t': 0.0, 'text': 'C'},
+            {'t': 0.0, 'text': 'D', 'units': [['D', 20.0, 22.0]]},
+        ]
+        whisper_align.interpolate_unaligned(lines, {0, 3}, 30.0)
+        self.assertTrue(12.0 <= lines[1]['t'] < lines[2]['t'] < 20.0)
+
+        def fake_word(text, start, end, prob=0.9):
+            return SimpleNamespace(word=text, start=start, end=end, probability=prob)
+        class FakeWhisperModel:
+            def align(self, audio, text, **kwargs):
+                return SimpleNamespace(segments=[
+                    SimpleNamespace(words=[fake_word('Hello', 1.0, 1.5), fake_word('world', 1.5, 2.0)]),
+                    SimpleNamespace(words=[fake_word('Bad', 0.0, 0.01, prob=0.01)]),
+                    SimpleNamespace(words=[fake_word('Final', 6.0, 6.5), fake_word('line', 6.5, 7.0)]),
+                ])
+            def transcribe(self, audio, **kwargs):
+                return SimpleNamespace(segments=[
+                    SimpleNamespace(text='Thank you for watching', start=0.0, end=2.0, words=[], no_speech_prob=0.9),
+                    SimpleNamespace(text='ДИНАМИЧНАЯ МУЗЫКА', start=1.5, end=2.5, words=[fake_word('ДИНАМИЧНАЯ', 1.5, 2.0), fake_word('МУЗЫКА', 2.0, 2.5)], no_speech_prob=0.1),
+                    SimpleNamespace(text='[Music]', start=2.0, end=2.5, words=[], no_speech_prob=0.1),
+                    SimpleNamespace(text='Hello world', start=2.0, end=3.5, words=[fake_word('Hello', 2.0, 2.7), fake_word('world', 2.7, 3.5)], no_speech_prob=0.05),
+                    SimpleNamespace(text='Silent hallucination', start=10.0, end=12.0, words=[fake_word('Silent', 10.0, 11.0), fake_word('hallucination', 11.0, 12.0)], no_speech_prob=0.1),
+                    SimpleNamespace(text='Second sung line', start=5.0, end=6.8, words=[fake_word('Second', 5.0, 5.5), fake_word('sung', 5.5, 6.1), fake_word('line', 6.1, 6.8)], no_speech_prob=0.05),
+                ])
+
+        t = np.arange(16000 * 14, dtype=np.float32) / 16000.0
+        sung = np.zeros_like(t)
+        sung[int(1.0 * 16000):int(8.0 * 16000)] = 0.25 * np.sin(2 * np.pi * 220 * t[int(1.0 * 16000):int(8.0 * 16000)])
+
+        plain_lines = [{'t': 0.0, 'text': 'Hello world'}, {'t': 0.0, 'text': 'Middle'}, {'t': 0.0, 'text': 'Final line'}]
+        with patch.object(whisper_align, '_load', return_value=FakeWhisperModel()), \
+             patch.object(whisper_align, '_detect_language', return_value='en'), \
+             patch.object(whisper_align, '_trim_leading_silence', side_effect=lambda a, r, **kw: (a, 0.0)):
+            aligned = whisper_align.align_plain(plain_lines, sung, 16000)
+        self.assertEqual(aligned, {0, 2})
+        self.assertIn('units', plain_lines[0])
+        self.assertGreater(plain_lines[1]['t'], plain_lines[0]['units'][-1][2] - 0.01)
+
+        with patch.object(whisper_align, '_load', side_effect=AssertionError('must not load model on silence')):
+            with self.assertRaises(ValueError):
+                whisper_align.transcribe_vocals(np.zeros(16000 * 10, dtype=np.float32), 16000)
+        inst_loud = 0.5 * np.sin(2 * np.pi * 110 * t)
+        tiny_bleed = 0.015 * np.sin(2 * np.pi * 220 * t)
+        with patch.object(whisper_align, '_load', side_effect=AssertionError('must not load model on instrumental')):
+            with self.assertRaises(ValueError):
+                whisper_align.transcribe_vocals(tiny_bleed, 16000, no_vocals=inst_loud, no_vocals_rate=16000)
+
+        with patch.object(whisper_align, '_load', return_value=FakeWhisperModel()), \
+             patch.object(whisper_align, '_trim_leading_silence', side_effect=lambda a, r, **kw: (a, 0.0)):
+            transcribed = whisper_align.transcribe_vocals(sung, 16000)
+        self.assertEqual([ln['text'] for ln in transcribed], ['Hello world', 'Second sung line'])
+        self.assertTrue(all(ln.get('units') for ln in transcribed))
+
+        with patch.object(whisper_align, 'is_available', return_value=True), \
+             patch.object(whisper_align, 'should_use_auto', return_value=False), \
+             patch.dict('os.environ', {'KTVIBES_AUTO_TRANSCRIBE': '', 'KTVIBES_WHISPER_MODEL': ''}):
+            self.assertTrue(whisper_align.can_transcribe('cpu'))
+            self.assertFalse(whisper_align.should_auto_transcribe('cpu'))
+            self.assertEqual(whisper_align.model_name('cpu'), whisper_align.CPU_DEFAULT_MODEL)
+        with patch.object(whisper_align, 'is_available', return_value=False):
+            self.assertFalse(whisper_align.can_transcribe('cpu'))
+            self.assertFalse(whisper_align.should_auto_transcribe('cuda:0'))
+        with patch.object(whisper_align, 'is_available', return_value=True), \
+             patch.object(whisper_align, 'should_use_auto', return_value=False), \
+             patch.dict('os.environ', {'KTVIBES_AUTO_TRANSCRIBE': '1'}):
+            self.assertTrue(whisper_align.should_auto_transcribe('cpu'))
+        with patch.object(whisper_align, 'is_available', return_value=True), \
+             patch.object(whisper_align, 'should_use_auto', return_value=True), \
+             patch.dict('os.environ', {'KTVIBES_AUTO_TRANSCRIBE': '0', 'KTVIBES_WHISPER_MODEL': ''}):
+            self.assertFalse(whisper_align.should_auto_transcribe('cuda:0'))
+            self.assertEqual(whisper_align.model_name('cuda:0'), whisper_align.DEFAULT_MODEL)
+        with patch.dict('os.environ', {'KTVIBES_WHISPER_MODEL': 'medium'}):
+            self.assertEqual(whisper_align.model_name('cpu'), 'medium')
+            self.assertEqual(whisper_align.model_name('cuda:0'), 'medium')
+
+        class FakeSpan:
+            def __init__(self, start, end, score=0.9):
+                self.start, self.end, self.score = start, end, score
+        class FakeBundle:
+            sample_rate = 16000
+            def get_tokenizer(self): return lambda words: words
+            def get_aligner(self): return lambda emit, tokens: [[FakeSpan(i * 10, i * 10 + 8)] for i in range(len(tokens))]
+        class FakeMMS(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.p = torch.nn.Parameter(torch.zeros(1))
+            def forward(self, x):
+                return torch.zeros((1, 50, 29)), None
+        mms_lines = [{'t': 0.0, 'text': 'Hello'}, {'t': 0.0, 'text': 'World'}]
+        with patch.object(align, '_load', return_value=(FakeBundle(), FakeMMS())):
+            mms_aligned = align._align_mms_plain(mms_lines, np.zeros(16000 * 2, dtype=np.float32), 16000)
+        self.assertEqual(mms_aligned, {0, 1})
+        self.assertTrue(all(ln.get('units') for ln in mms_lines))
+
+    async def test_priority_scheduling_and_gpu_auto_plain_alignment(self):
+        from types import SimpleNamespace
+        from ktvibes import worker
+
+        state = State()
+        none_song = await state.add('aaaaaaaaaaa', 'A', 'No Lyrics', duration=180)
+        inst_song = await state.add('bbbbbbbbbbb', 'B', 'Instrumental', duration=180)
+        plain_song = await state.add('ccccccccccc', 'C', 'Plain', duration=180)
+        synced_song = await state.add('ddddddddddd', 'D', 'Synced', duration=180)
+        none_song['lyrics_status'] = 'none'
+        inst_song['lyrics_status'] = 'instrumental'
+        plain_song['lyrics_status'] = 'plain'
+        synced_song['lyrics_status'] = 'synced'
+
+        with patch.object(worker.align, 'is_gpu', return_value=False):
+            self.assertIs(worker.next_to_prepare(state), synced_song)
+            synced_song['status'] = 'ready'
+            self.assertIs(worker.next_to_prepare(state), none_song)
+        with patch.object(worker.align, 'is_gpu', return_value=True):
+            self.assertIs(worker.next_to_prepare(state), plain_song)
+            plain_song['status'] = 'ready'
+            self.assertIs(worker.next_to_prepare(state), none_song)
+
+        for on_gpu in (True, False):
+            st = State()
+            plain_calls = []
+            async def plain_fetch(artist, title, duration, hints):
+                return {'raw': '', 'lines': [], 'partial': False, 'status': 'plain', 'plain': 'Line one\nLine two', 'record_id': 99}
+            def fake_timed_plain(folder, plain_raw, vocals_path, progress=None):
+                plain_calls.append(plain_raw)
+                return '[00:01.00] Line one\n[00:03.00] Line two', [
+                    {'t': 1.0, 'text': 'Line one', 'units': [['Line one', 1.0, 2.0]]},
+                    {'t': 3.0, 'text': 'Line two', 'units': [['Line two', 3.0, 4.0]]},
+                ]
+            with tempfile.TemporaryDirectory() as temp, \
+                 patch.object(worker, 'warm_models'), \
+                 patch.object(worker, 'fetch_video', lambda *a: None), \
+                 patch.object(worker.align, 'is_gpu', return_value=on_gpu), \
+                 patch.object(worker.stems, 'ready', return_value=True), \
+                 patch.object(worker.stems, 'song_end', return_value=180.0), \
+                 patch.object(worker.sf, 'info', return_value=SimpleNamespace(duration=180.0)), \
+                 patch.object(worker.lyrics, 'fetch', side_effect=plain_fetch), \
+                 patch.object(worker, 'timed_plain_lyrics', side_effect=fake_timed_plain):
+                item = await st.add('eeeeeeeeeee', 'A', 'Plain Song', duration=180.0)
+                task = asyncio.create_task(worker.run(st, Path(temp)))
+                try:
+                    async with asyncio.timeout(3):
+                        while st.current is not item:
+                            await asyncio.sleep(0.01)
+                    if on_gpu:
+                        self.assertEqual(plain_calls, ['Line one\nLine two'])
+                        self.assertEqual(item['lyrics_status'], 'synced')
+                        self.assertEqual(item['lyrics_source'], 'plain')
+                        self.assertEqual(len(item['lyrics']), 2)
+                    else:
+                        self.assertEqual(plain_calls, [])
+                        self.assertEqual(item['lyrics_status'], 'plain')
+                        self.assertEqual(item['lyrics'], [])
+                finally:
+                    task.cancel()
+                    with self.assertRaises(asyncio.CancelledError):
+                        await task
+
+    async def test_auto_transcribe_missing_lyrics_and_option_a_cached_miss(self):
+        from types import SimpleNamespace
+        from ktvibes import worker
+
+        def fake_transcribe(folder, progress=None):
+            return '[00:01.00] AI line one\n[00:03.00] AI line two', [
+                {'t': 1.0, 'text': 'AI line one', 'units': [['AI line one', 1.0, 2.0]]},
+                {'t': 3.0, 'text': 'AI line two', 'units': [['AI line two', 3.0, 4.0]]},
+            ]
+
+        async def none_fetch(*args):
+            return {'raw': '', 'lines': [], 'partial': False, 'status': 'none'}
+
+        async def inst_fetch(*args):
+            return {'raw': '', 'lines': [], 'partial': False, 'status': 'instrumental'}
+
+        async def partial_fetch(*args):
+            return {'raw': '', 'lines': [], 'partial': True, 'status': 'none'}
+
+        for auto_on in (True, False):
+            st = State()
+            calls = []
+            with tempfile.TemporaryDirectory() as temp, \
+                 patch.object(worker, 'warm_models'), \
+                 patch.object(worker, 'fetch_video', lambda *a: None), \
+                 patch.object(worker, 'auto_transcribe_enabled', return_value=auto_on), \
+                 patch.object(worker.stems, 'song_end', return_value=180.0), \
+                 patch.object(worker.sf, 'info', return_value=SimpleNamespace(duration=180.0)), \
+                 patch.object(worker.lyrics, 'fetch', side_effect=none_fetch), \
+                 patch.object(worker, 'transcribe_song_lyrics', side_effect=lambda f, p=None: (calls.append(f.name) or fake_transcribe(f, p))):
+                cache = Path(temp)
+                folder = cache / 'fffffffffff'
+                folder.mkdir()
+                (folder / 'vocals.opus').touch()
+                (folder / 'no_vocals.opus').touch()
+                item = await st.add('fffffffffff', 'A', 'No Lrc', duration=180.0)
+                task = asyncio.create_task(worker.run(st, cache))
+                try:
+                    async with asyncio.timeout(3):
+                        while st.current is not item:
+                            await asyncio.sleep(0.01)
+                    meta = json.loads((folder / 'meta.json').read_text(encoding='utf-8'))
+                    if auto_on:
+                        self.assertEqual(calls, ['fffffffffff'])
+                        self.assertEqual(item['lyrics_status'], 'synced')
+                        self.assertEqual(item['lyrics_source'], 'ai')
+                        self.assertTrue(meta.get('ai_lyrics_attempted'))
+                    else:
+                        self.assertEqual(calls, [])
+                        self.assertEqual(item['lyrics_status'], 'none')
+                        self.assertEqual(item['lyrics'], [])
+                finally:
+                    task.cancel()
+                    with self.assertRaises(asyncio.CancelledError):
+                        await task
+
+        for label, fetcher in (('inst', inst_fetch), ('partial', partial_fetch)):
+            st = State()
+            calls = []
+            with tempfile.TemporaryDirectory() as temp, \
+                 patch.object(worker, 'warm_models'), \
+                 patch.object(worker, 'fetch_video', lambda *a: None), \
+                 patch.object(worker, 'auto_transcribe_enabled', return_value=True), \
+                 patch.object(worker.stems, 'song_end', return_value=180.0), \
+                 patch.object(worker.sf, 'info', return_value=SimpleNamespace(duration=180.0)), \
+                 patch.object(worker.lyrics, 'fetch', side_effect=fetcher), \
+                 patch.object(worker, 'transcribe_song_lyrics', side_effect=lambda f, p=None: (calls.append(label) or fake_transcribe(f, p))):
+                cache = Path(temp)
+                folder = cache / 'ggggggggggg'
+                folder.mkdir()
+                (folder / 'vocals.opus').touch()
+                (folder / 'no_vocals.opus').touch()
+                item = await st.add('ggggggggggg', 'A', f'Skip {label}', duration=180.0)
+                task = asyncio.create_task(worker.run(st, cache))
+                try:
+                    async with asyncio.timeout(3):
+                        while st.current is not item:
+                            await asyncio.sleep(0.01)
+                    self.assertEqual(calls, [])
+                finally:
+                    task.cancel()
+                    with self.assertRaises(asyncio.CancelledError):
+                        await task
+
+        st = State()
+        calls = []
+        def raise_instrumental(folder, progress=None):
+            calls.append(folder.name)
+            raise ValueError('This track appears to be instrumental (too little singing detected).')
+
+        with tempfile.TemporaryDirectory() as temp, \
+             patch.object(worker, 'warm_models'), \
+             patch.object(worker, 'fetch_video', lambda *a: None), \
+             patch.object(worker, 'auto_transcribe_enabled', return_value=True), \
+             patch.object(worker.stems, 'song_end', return_value=180.0), \
+             patch.object(worker.sf, 'info', return_value=SimpleNamespace(duration=180.0)), \
+             patch.object(worker.lyrics, 'fetch', side_effect=AssertionError('must reuse cached miss')), \
+             patch.object(worker, 'transcribe_song_lyrics', side_effect=raise_instrumental):
+            cache = Path(temp)
+            folder = cache / 'hhhhhhhhhhh'
+            folder.mkdir()
+            (folder / 'vocals.opus').touch()
+            (folder / 'no_vocals.opus').touch()
+            worker.save_meta(folder, {
+                'artist': 'A', 'title': 'Cached Miss', 'duration': 180.0,
+                'lyrics_identity': ['A', 'Cached Miss'],
+                'lyrics_version': worker.LYRICS_VERSION,
+                'lyrics_checked': time.time(),
+                'lyrics_status': 'none',
+            })
+            item = await st.add('hhhhhhhhhhh', 'A', 'Cached Miss', duration=180.0)
+            task = asyncio.create_task(worker.run(st, cache))
+            try:
+                async with asyncio.timeout(3):
+                    while st.current is not item:
+                        await asyncio.sleep(0.01)
+                meta = json.loads((folder / 'meta.json').read_text(encoding='utf-8'))
+                self.assertEqual(calls, ['hhhhhhhhhhh'])
+                self.assertEqual(item['lyrics_status'], 'instrumental')
+                self.assertEqual(meta['lyrics_status'], 'instrumental')
+                self.assertTrue(meta['ai_lyrics_attempted'])
+            finally:
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+
+        with tempfile.TemporaryDirectory() as temp, \
+             patch.object(worker, 'warm_models'), \
+             patch.object(worker, 'fetch_video', lambda *a: None), \
+             patch.object(worker, 'auto_transcribe_enabled', return_value=True), \
+             patch.object(worker.stems, 'song_end', return_value=180.0), \
+             patch.object(worker.sf, 'info', return_value=SimpleNamespace(duration=180.0)), \
+             patch.object(worker.lyrics, 'fetch', side_effect=AssertionError('must reuse cached miss')), \
+             patch.object(worker, 'transcribe_song_lyrics', side_effect=AssertionError('must not retry after attempt')):
+            st2 = State()
+            cache = Path(temp)
+            folder = cache / 'iiiiiiiiiii'
+            folder.mkdir()
+            (folder / 'vocals.opus').touch()
+            (folder / 'no_vocals.opus').touch()
+            worker.save_meta(folder, {
+                'artist': 'A', 'title': 'Attempted', 'duration': 180.0,
+                'lyrics_identity': ['A', 'Attempted'],
+                'lyrics_version': worker.LYRICS_VERSION,
+                'lyrics_checked': time.time(),
+                'lyrics_status': 'none',
+                'ai_lyrics_attempted': True,
+            })
+            item = await st2.add('iiiiiiiiiii', 'A', 'Attempted', duration=180.0)
+            task = asyncio.create_task(worker.run(st2, cache))
+            try:
+                async with asyncio.timeout(3):
+                    while st2.current is not item:
+                        await asyncio.sleep(0.01)
+                self.assertEqual(item['lyrics_status'], 'none')
+            finally:
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task

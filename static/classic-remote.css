@@ -175,6 +175,11 @@ body[data-theme=classic][data-tab=book] #more{width:calc(100% + 32px);margin:0 -
 body[data-theme=classic][data-tab=book] #results:not(:empty)::before{margin:0}
 body[data-theme=classic][data-tab=book] #results .result{padding-right:40px}
 body[data-theme=classic][data-tab=book] #results .result .tag{background:#14954a;color:#fff}
+body[data-theme=classic] .result .lrc-tag{display:inline-block;margin-left:6px;padding:1px 6px;border-radius:5px;font:700 10.5px 'IBM Plex Sans KR',sans-serif;letter-spacing:0;vertical-align:1px;background:#6b6556;color:#fff}
+body[data-theme=classic] .result .lrc-tag.synced{background:#14954a;color:#fff}
+body[data-theme=classic] .result .lrc-tag.plain{background:#1b5e9c;color:#fff}
+body[data-theme=classic] .result .lrc-tag.none{background:#8a5a00;color:#fff}
+body[data-theme=classic] #queue .lrc-tag{margin-left:5px;padding:1px 5px;border-radius:4px;font:700 10px 'IBM Plex Sans KR',sans-serif;vertical-align:1px}
 body[data-theme=classic][data-tab=book] .searchbar{margin:14px 0 10px}
 body[data-theme=classic][data-tab=book] .empty{justify-items:start;margin:0;padding:18px 16px;border:0;border-bottom:1px solid #d9cfb4;border-radius:0;background:none;box-shadow:none;color:#6b6556;text-align:left}
 /* Autocomplete on paper (mockup P5): a white drop under a yellow-ringed search, typed part grey, completion bold. */
@@ -482,6 +487,12 @@ body[data-theme=classic] .lyric-option>div>b{color:#fff;font:700 15px 'IBM Plex 
 body[data-theme=classic] .lyric-option>div>span:not(.cnt){order:3;flex:0 0 100%;font:500 11.5px 'IBM Plex Sans KR',sans-serif;color:#8f95d8}
 body[data-theme=classic] .lyric-option em{padding:0 7px;border-radius:4px;background:var(--yellow);color:#1b1f5a;font-size:0;line-height:17px}
 body[data-theme=classic] .lyric-option em::after{content:'사용중 IN USE';font:700 10px/17px 'IBM Plex Sans KR',sans-serif;letter-spacing:.06em}
+body[data-theme=classic] .lyric-option em.unsynced{background:var(--cyan);color:#061128;font-size:10px;letter-spacing:.04em}
+body[data-theme=classic] .lyric-option em.unsynced::after{content:none}
+body[data-theme=classic] .lyric-option em.ai{background:#7dff9a;color:#061128;font-size:10px;letter-spacing:.04em}
+body[data-theme=classic] .lyric-option em.ai::after{content:none}
+body[data-theme=classic] .lyric-option.lyric-ai{border:2px dashed #63dcff88;box-shadow:inset 0 0 0 2px #000}
+body[data-theme=classic] .lyric-option.lyric-ai>div>b{color:var(--cyan)}
 body[data-theme=classic] .lyric-option .cnt{margin-left:auto;text-align:right;white-space:nowrap;font:700 10px 'IBM Plex Sans KR',sans-serif;color:#7f9cff;letter-spacing:.08em}
 body[data-theme=classic] .lyric-option .cnt .lcd{margin-right:4px;font-size:14px}
 body[data-theme=classic] .lyric-option .cnt .gap{display:block;margin-top:2px;color:#ffb86b;letter-spacing:.02em}

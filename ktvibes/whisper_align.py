@@ -8,6 +8,7 @@ import importlib.util
 import logging
 import math
 import os
+import re
 import threading
 from pathlib import Path
 
@@ -19,7 +20,26 @@ MIN_VRAM_BYTES = 4 * 1024**3
 MIN_PROB = 0.15
 WHISPER_LEAD = 0.05
 DEFAULT_MODEL = "turbo"
+CPU_DEFAULT_MODEL = "small"
 SAMPLE_RATE = 16000
+
+_HALLUCINATION_RE = re.compile(
+    r"^(?:thank(?:s|\s+you)\s+(?:so\s+much\s+)?for\s+watching[.!♪\s]*"
+    r"|please\s+(?:like\s+and\s+)?subscribe[.!♪\s]*"
+    r"|subtitles?\s+by\b.*"
+    r"|transcribed\s+by\b.*"
+    r"|amara\.org.*"
+    r"|mbc\s*뉴스.*"
+    r"|시청해\s*주셔서\s*감사합니다[.!♪\s]*"
+    r"|구독과\s*좋아요.*"
+    r"|ご視聴ありがとうございました[.!♪\s]*"
+    r"|チャンネル登録.*"
+    r"|[\[(（]\s*(?:music|instrumental|applause|laughter|singing|음악|音楽|音乐|музыка)\s*[\])）]"
+    r"|(?:динамичная|спокойная|грустная|весёлая|веселая|тревожная|напряжённая|напряженная)\s+музыка[.!♪\s]*"
+    r"|музыка[.!♪\s]*"
+    r"|[♪♫\s.!?,-]+)$",
+    re.I,
+)
 
 # Non-Latin language codes ignored when script() already classified lyrics as Latin.
 _NON_LATIN_LANGS = {
@@ -91,8 +111,29 @@ def should_use_auto(device_str: str | None = None) -> bool:
         return False
 
 
-def model_name() -> str:
-    return os.environ.get("KTVIBES_WHISPER_MODEL", "").strip() or DEFAULT_MODEL
+def can_transcribe(device_str: str | None = None) -> bool:
+    """Return True whenever Whisper vocal transcription can run (auto on fast GPUs, manual button on CPU/low-VRAM)."""
+    return is_available()
+
+
+def should_auto_transcribe(device_str: str | None = None) -> bool:
+    """Return True when hardware is fast enough to auto-transcribe missing lyrics during song prep."""
+    if not is_available():
+        return False
+    override = os.environ.get("KTVIBES_AUTO_TRANSCRIBE", "").strip().lower()
+    if override in ("0", "false", "off", "no"):
+        return False
+    if override in ("1", "true", "on", "yes"):
+        return True
+    return should_use_auto(device_str)
+
+
+def model_name(device_str: str | None = None) -> str:
+    custom = os.environ.get("KTVIBES_WHISPER_MODEL", "").strip()
+    if custom:
+        return custom
+    dev = _select_device() if device_str is None else device_str.strip().lower()
+    return DEFAULT_MODEL if should_use_auto(dev) else CPU_DEFAULT_MODEL
 
 
 def model_cache_dir() -> str:
@@ -107,8 +148,8 @@ def model_cache_dir() -> str:
 
 def _load():
     global _model, _loaded_key
-    name = model_name()
     dev = _select_device()
+    name = model_name(dev)
     cache = model_cache_dir()
     key = (name, dev, cache)
     if _model is None or _loaded_key != key:
@@ -788,3 +829,266 @@ def align(lines: list[dict], samples, rate: int, progress=None) -> set[int]:
         if progress:
             progress(1.0)
         return aligned
+
+
+def interpolate_unaligned(lines: list[dict], aligned: set[int], duration: float, floor_t: float = 0.0) -> None:
+    """Linearly fill timestamps for unaligned lines between nearest aligned neighbors."""
+    n = len(lines)
+    i = 0
+    while i < n:
+        if i in aligned or not lines[i].get("text"):
+            i += 1
+            continue
+        j = i
+        while j + 1 < n and (j + 1) not in aligned and lines[j + 1].get("text"):
+            j += 1
+        prev_t = floor_t
+        for p in range(i - 1, -1, -1):
+            if p in aligned:
+                pu = lines[p].get("units")
+                prev_t = float(pu[-1][2]) if pu else float(lines[p]["t"])
+                break
+        next_t = duration
+        for q in range(j + 1, n):
+            if q in aligned:
+                qu = lines[q].get("units")
+                next_t = float(qu[0][1]) if qu else float(lines[q]["t"])
+                break
+        span = max(0.0, next_t - prev_t)
+        weights = [_word_weight(lines[k]["text"]) for k in range(i, j + 1)]
+        total_w = sum(weights) or len(weights)
+        acc = 0.0
+        for offset, w in enumerate(weights):
+            k = i + offset
+            lines[k]["t"] = round(prev_t + span * (acc / total_w), 2)
+            acc += w
+        i = j + 1
+
+
+def _validate_plain_segment(words: list[tuple[str, float, float, float]]) -> bool:
+    """Validate a plain-lyric aligned segment (no LRC duration hint available)."""
+    if not words:
+        return False
+    dur = words[-1][2] - words[0][1]
+    if dur < 0.12 or dur > 25.0:
+        return False
+    if sum(w[3] for w in words) / len(words) < 0.12:
+        return False
+    for a, b in zip(words, words[1:]):
+        if (b[1] - a[2]) > 5.0:
+            return False
+    return True
+
+
+def align_plain(lines: list[dict], samples, rate: int, progress=None) -> set[int]:
+    """Align untimed plainLyrics directly against separated vocals using Whisper."""
+    import numpy as np
+    import torch
+    import torchaudio.functional as F
+
+    with _lock:
+        model = _load()
+        if progress:
+            progress(0.0)
+        mono = torch.as_tensor(samples, dtype=torch.float32)
+        mono = mono.mean(dim=1) if mono.ndim == 2 else mono
+        audio_16k = np.ascontiguousarray(F.resample(mono, rate, SAMPLE_RATE).numpy(), dtype=np.float32)
+        duration = len(audio_16k) / SAMPLE_RATE
+
+        spoken_indices = [
+            i for i, line in enumerate(lines)
+            if line.get("text") and _has_spoken_chars(line["text"])
+        ]
+        if not spoken_indices:
+            raise RuntimeError("No lyric lines found to align")
+
+        lang = _detect_language(model, audio_16k, lines)
+        if progress:
+            progress(0.1)
+
+        trimmed, trim_s = _trim_leading_silence(audio_16k, SAMPLE_RATE, first_lrc_t=None)
+        rms_20ms, rms_thr = _rms_envelope(audio_16k, SAMPLE_RATE)
+        text_block = "\n".join(lines[i]["text"] for i in spoken_indices)
+        extra_opts = {}
+        if progress is not None:
+            def _on_progress(done, total):
+                if total:
+                    frac = min(1.0, max(0.0, done / total))
+                    progress(round(0.1 + 0.8 * frac, 3))
+            extra_opts["progress_callback"] = _on_progress
+        result = model.align(
+            trimmed,
+            text_block,
+            language=lang,
+            original_split=True,
+            token_step=100,
+            fast_mode=False,
+            verbose=None,
+            **extra_opts,
+        )
+        if len(result.segments) != len(spoken_indices):
+            raise RuntimeError(
+                f"Whisper segment count mismatch: got {len(result.segments)}, expected {len(spoken_indices)}"
+            )
+
+        aligned: set[int] = set()
+        prev_start = None
+        for pos, index in enumerate(spoken_indices):
+            cw = _clean_words(result.segments[pos].words, trim_s)
+            if not _validate_plain_segment(cw):
+                continue
+            cw = _tighten_segment_words(
+                cw,
+                rms_20ms,
+                rms_thr,
+                cw[0][1],
+                local_drift=0.0,
+            )
+            units = map_words_to_units(lines[index]["text"], cw)
+            if not units or (prev_start is not None and units[0][1] < prev_start - 0.5):
+                continue
+            lines[index]["units"] = units
+            lines[index]["t"] = units[0][1]
+            aligned.add(index)
+            prev_start = units[0][1]
+
+        if len(aligned) < max(1, len(spoken_indices) // 4):
+            raise RuntimeError("Could not align unsynced lyrics to the vocals")
+
+        interpolate_unaligned(lines, aligned, duration, floor_t=trim_s)
+        _extend_sustained_line_ends(lines, aligned, rms_20ms, rms_thr, duration)
+        if progress:
+            progress(1.0)
+        return aligned
+
+
+def check_vocal_presence(audio_16k, no_vocals_16k=None) -> None:
+    """Raise ValueError when the vocal stem looks silent or instrumental."""
+    import numpy as np
+    audio = np.asarray(audio_16k, dtype=np.float32)
+    if not len(audio):
+        raise ValueError("This track appears to be instrumental (too little singing detected).")
+    v_rms = float(np.sqrt(np.mean(audio * audio)))
+    energy = lyrics.envelope(audio, SAMPLE_RATE, hop=0.05)
+    p95 = float(np.percentile(energy, 95)) if len(energy) else 0.0
+    m_rms = 0.0
+    if no_vocals_16k is not None and len(no_vocals_16k):
+        inst = np.asarray(no_vocals_16k, dtype=np.float32)
+        m_rms = float(np.sqrt(np.mean(inst * inst)))
+    active_thr = max(0.015, m_rms * 0.08) if no_vocals_16k is not None else 0.015
+    active_seconds = float((energy > active_thr).sum()) * 0.05
+    if v_rms < 0.012 or p95 < 0.025 or (no_vocals_16k is not None and m_rms > 0.02 and v_rms / m_rms < 0.08) or active_seconds < 4.0:
+        raise ValueError("This track appears to be instrumental (too little singing detected).")
+
+
+def _active_fraction(rms_20ms, thr: float, start_s: float, end_s: float, hop_s: float = 0.02) -> float:
+    import numpy as np
+    if len(rms_20ms) == 0 or thr <= 0:
+        return 1.0
+    f0 = max(0, min(len(rms_20ms) - 1, int(start_s / hop_s)))
+    f1 = max(f0 + 1, min(len(rms_20ms), int(math.ceil(end_s / hop_s))))
+    return float(np.mean(rms_20ms[f0:f1] >= thr))
+
+
+def transcribe_vocals(
+    samples,
+    rate: int,
+    *,
+    no_vocals=None,
+    no_vocals_rate: int | None = None,
+    progress=None,
+) -> list[dict]:
+    """Transcribe separated vocals with Whisper (GPU), filtering instrumentals and hallucinations."""
+    import numpy as np
+    import torch
+    import torchaudio.functional as F
+
+    mono = torch.as_tensor(samples, dtype=torch.float32)
+    mono = mono.mean(dim=1) if mono.ndim == 2 else mono
+    audio_16k = np.ascontiguousarray(F.resample(mono, rate, SAMPLE_RATE).numpy(), dtype=np.float32)
+
+    no_vocals_16k = None
+    if no_vocals is not None:
+        inst_mono = torch.as_tensor(no_vocals, dtype=torch.float32)
+        inst_mono = inst_mono.mean(dim=1) if inst_mono.ndim == 2 else inst_mono
+        no_vocals_16k = np.ascontiguousarray(
+            F.resample(inst_mono, no_vocals_rate or rate, SAMPLE_RATE).numpy(),
+            dtype=np.float32,
+        )
+
+    # Gate instrumental tracks before loading or running Whisper.
+    check_vocal_presence(audio_16k, no_vocals_16k)
+
+    duration = len(audio_16k) / SAMPLE_RATE
+    with _lock:
+        model = _load()
+        if progress:
+            progress(0.05)
+        trimmed, trim_s = _trim_leading_silence(audio_16k, SAMPLE_RATE, first_lrc_t=None)
+        rms_20ms, rms_thr = _rms_envelope(audio_16k, SAMPLE_RATE)
+        extra_opts = {}
+        if progress is not None:
+            def _on_progress(done, total):
+                if total:
+                    frac = min(1.0, max(0.0, done / total))
+                    progress(round(0.1 + 0.8 * frac, 3))
+            extra_opts["progress_callback"] = _on_progress
+        result = model.transcribe(
+            trimmed,
+            verbose=None,
+            vad=False,
+            condition_on_previous_text=False,
+            no_speech_threshold=0.6,
+            compression_ratio_threshold=2.2,
+            logprob_threshold=-1.0,
+            regroup=True,
+            **extra_opts,
+        )
+        raw_lines: list[dict] = []
+        recent_keys: list[str] = []
+        for seg in result.segments or []:
+            text = (getattr(seg, "text", None) or "").strip()
+            if not text or not _has_spoken_chars(text) or _HALLUCINATION_RE.fullmatch(text):
+                continue
+            st_raw = getattr(seg, "start", None)
+            en_raw = getattr(seg, "end", None)
+            st = (float(st_raw) + trim_s) if st_raw is not None and math.isfinite(float(st_raw)) else None
+            en = (float(en_raw) + trim_s) if en_raw is not None and math.isfinite(float(en_raw)) else None
+            cw = _clean_words(getattr(seg, "words", None), trim_s)
+            if not cw:
+                if st is None or en is None or en < st:
+                    continue
+                cw = [(text, st, en, 1.0)]
+            seg_s, seg_e = cw[0][1], cw[-1][2]
+            act_frac = _active_fraction(rms_20ms, rms_thr, seg_s, seg_e)
+            if act_frac < 0.15:
+                continue
+            norm_k = re.sub(r"[\W_]+", "", text.casefold())
+            no_speech = float(getattr(seg, "no_speech_prob", 0.0) or 0.0)
+            if norm_k and len(norm_k) <= 40:
+                run = 1
+                for prev_k in reversed(recent_keys):
+                    if prev_k == norm_k:
+                        run += 1
+                    else:
+                        break
+                if run >= 3 and (no_speech > 0.45 or act_frac < 0.40):
+                    continue
+                recent_keys.append(norm_k)
+            else:
+                recent_keys.clear()
+            cw = _tighten_segment_words(cw, rms_20ms, rms_thr, cw[0][1], local_drift=0.0)
+            units = map_words_to_units(text, cw)
+            entry = {"t": units[0][1] if units else round(seg_s, 2), "text": text}
+            if units:
+                entry["units"] = units
+            raw_lines.append(entry)
+
+        if len(raw_lines) < 2:
+            raise ValueError("Could not detect clear singing lyrics in this track.")
+
+        aligned_set = {i for i, ln in enumerate(raw_lines) if ln.get("units")}
+        _extend_sustained_line_ends(raw_lines, aligned_set, rms_20ms, rms_thr, duration)
+        if progress:
+            progress(1.0)
+        return raw_lines

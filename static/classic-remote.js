@@ -13,6 +13,7 @@ const TOASTS=[
  [/^Added (.+)$/,'추가','',t=>['Added ',el('b',t)],'예약했어요 · queued'],
  [/^Deleted (.+)$/,'삭제','',t=>['Deleted ',el('b',t)],'다운로드를 지웠어요'],
  [/^Lyrics for (.+) set to (.+)$/,'가사','grn',(t,v)=>['Lyrics for ',el('b',t),` set to ${v}`],''],
+ [/^Generated lyrics for (.+)$/,'가사','grn',t=>['Generated lyrics for ',el('b',t)],'음성에서 가사를 생성했어요'],
  [/^Sent (\S+)(.*) to the device$/,null,'emo',null,''],
  [/^(\d+) 우선예약$/,'우선','org',n=>[lcdSpan(n),' 우선예약'],'Plays next'],
  [/^(.+) (?:우선예약|plays next)$/,'우선','org',t=>[el('b',t),' 우선예약'],'Plays next'],

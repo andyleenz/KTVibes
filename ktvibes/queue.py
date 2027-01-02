@@ -56,6 +56,7 @@ class State:
         self.position = 0.0
         self.transition_until = 0.0
         self.wake = asyncio.Event()
+        self.precheck_wake = asyncio.Event()
         self.revision = 0
         self.broadcast_lock = asyncio.Lock()
         self.path = None  # queue.json; set by restore() so the queue survives restarts
@@ -78,7 +79,7 @@ class State:
 
     def snapshot(self, lyrics=True):
         """Lyrics are large and only the TV draws them, so broadcasts leave them out (see broadcast)."""
-        brief = lambda item: item if lyrics or item is None else {k: v for k, v in item.items() if k != "lyrics"}
+        brief = lambda item: item if item is None else {k: v for k, v in item.items() if not k.startswith("_") and (lyrics or k != "lyrics")}
         return {"current": brief(self.current), "upcoming": [brief(i) for i in self.upcoming], "playing": self.playing,
                 "offset": self.offset, "vocal": self.vocal, "music": self.music, "guide": self.guide, "guides": self.guides(), "lyric_scale": self.lyric_scale, "video_mode": self.video_mode, "video_download": self.video_download, "lyric_mode": self.lyric_mode, "theme": self.theme, "room_ends": self.room_ends, "time_up": self.time_up(), "speed": self.speed, "key": self.key, "seek_id": self.seek_id, "position": self.position,
                 "transition_until": self.transition_until, "server_time": time.time(),
@@ -106,6 +107,7 @@ class State:
                 item["resume"] = float(entry.get("position") or 0)
             self.upcoming.append(item)
         self.wake.set()
+        self.precheck_wake.set()
 
     def save(self):
         if self.path is None:
@@ -194,7 +196,8 @@ class State:
     @staticmethod
     def entry(video_id, artist, title):
         return {"key": uuid.uuid4().hex, "id": video_id, "artist": artist, "title": title,
-                "status": "queued", "lyrics": [], "duration": 0, "error": None}
+                "status": "queued", "lyrics": [], "lyrics_status": None, "lyrics_source": None,
+                "duration": 0, "error": None}
 
     def remember_offset(self):
         """Keep the lyric timing nudge in the song's meta.json, so it applies next time too."""
@@ -221,7 +224,8 @@ class State:
         item = undo["item"]
         if item["status"] == "ready":
             # Its download may have been deleted meanwhile; preparing it again is quick when it wasn't.
-            item.update(status="queued", step=None, progress=None, lyrics=[])
+            item.update(status="queued", step=None, progress=None, lyrics=[], lyrics_status=None, lyrics_source=None)
+            item.pop("_prefetched_lyrics", None)
         self.upcoming.insert(min(undo["index"], len(self.upcoming)), item)
 
     def waiting(self, video_id):
@@ -252,6 +256,7 @@ class State:
         item = {**self.entry(video_id, artist, title), **details}
         self.upcoming.insert(0 if front else len(self.upcoming), item)
         self.wake.set()
+        self.precheck_wake.set()
         await self.broadcast()
         return item
 
@@ -265,6 +270,8 @@ class State:
         self.upcoming.remove(waiting)
         self.upcoming.insert(0, waiting)
         self.promote()  # a ready song moved ahead of one still downloading can start on an empty stage
+        self.wake.set()
+        self.precheck_wake.set()
         await self.broadcast()
         return waiting
 
@@ -379,7 +386,8 @@ class State:
                 return
             if self.queued(item["id"]):
                 raise ValueError("That song is already in the queue")
-            item.update(status="queued", error=None, step=None, progress=None)
+            item.update(status="queued", error=None, step=None, progress=None, lyrics_status=None)
+            item.pop("_prefetched_lyrics", None)
         elif action == "reorder":
             keys = message.get("keys", [])
             if len(keys) != len(self.upcoming) or set(keys) != {i["key"] for i in self.upcoming}:
@@ -392,5 +400,6 @@ class State:
             raise ValueError("Unknown control")
         self.promote()
         self.wake.set()
+        self.precheck_wake.set()
         # Position reports arrive every two seconds; saving them occasionally is enough to resume after a restart.
         await self.broadcast(persist=action != "progress" or time.monotonic() - self.saved_at >= SAVE_EVERY)

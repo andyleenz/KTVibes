@@ -1,8 +1,9 @@
 import {classicRemote,toastParts,emptyNote,secondsLeft} from './classic-remote.js';
-import {$,el,connect,api,clock,throttle,prepLabel,prepStatus,syncPosition,livePosition,syncRanges,REDUCED,thumbnail} from './shared.js';
-import {openLyrics,lyricsState} from './remote-lyrics.js';
+import {$,el,connect,api,clock,throttle,prepLabel,prepStatus,lyricsBadge,syncPosition,livePosition,syncRanges,REDUCED,thumbnail} from './shared.js';
+import {openLyrics,lyricsState,setLyricsCapabilities,setLyricsGenerating} from './remote-lyrics.js';
 const isClassic=()=>document.body.dataset.theme==='classic';
-let state,classicUi,libraryLoaded=false;
+let state,classicUi,libraryLoaded=false,capabilities={gpu:false,can_transcribe:false,auto_transcribe:false};
+api('/api/config').then(c=>{if(c){capabilities={gpu:!!c.gpu,can_transcribe:!!c.can_transcribe,auto_transcribe:!!c.auto_transcribe};setLyricsCapabilities(capabilities);}}).catch(()=>{});
 const SPRING='cubic-bezier(.38,1.21,.22,1)';
 const haptic=pattern=>{try{navigator.vibrate?.(pattern);}catch{}};
 function showImage(img,src){if(img.getAttribute('src')!==src){if(src)img.src=src;else img.removeAttribute('src');}img.hidden=!src;}
@@ -235,7 +236,7 @@ function showQueue(before){
  $('queue-heading').hidden=$('queue').hidden=!count&&!classic;$('queue-songs').textContent=songCount(count);
  showWelcome();
  if(before&&count>before.upcoming.length&&!REDUCED.matches)for(const id of ['queue-count','dock-count']){const c=$(id);c.classList.remove('bump');void c.offsetWidth;c.classList.add('bump');}
- const shape=JSON.stringify([!!state.current,...state.upcoming.map(i=>[i.key,i.title,i.artist,i.status,i.error])]);  // the empty notice reads differently while a song plays
+ const shape=JSON.stringify([!!state.current,...state.upcoming.map(i=>[i.key,i.title,i.artist,i.status,i.lyrics_status,i.error])]);  // the empty notice reads differently while a song plays
  if(shape!==queueShape&&!dragging){
   // A song that turns ready while queued flashes its ring once.
   const preparing=new Set(before?.upcoming.filter(i=>i.status!=='ready').map(i=>i.key));
@@ -280,7 +281,7 @@ function queueRow(item,index,justReady){
  // The ring shows while the song prepares, and once more as it turns ready.
  if(item.status!=='ready'&&item.status!=='error'||justReady&&item.status==='ready')thumb.insertAdjacentHTML('beforeend',`<svg class="ring" viewBox="0 0 52 52" style="--c:${RING}" aria-hidden="true"><circle class="track" cx="26" cy="26" r="23"/><circle class="fill" cx="26" cy="26" r="23"/></svg>`);
  if(justReady&&item.status==='ready')haptic(10);
- const info=el('div',undefined,'info'),line=el('p');if(item.number)line.append(el('span',String(item.number),'qnum classic-only'),' ');line.append(el('span',item.artist,'who'),...(justReady&&item.status==='ready'?[el('em','준비 완료','ready-lamp classic-only')]:[]),el('span',' · ','sep classic-only'),el('span',statusKo(item,index),'status-ko classic-only'),el('span',statusText(item),'status'));info.append(el('h3',item.title),line);
+ const info=el('div',undefined,'info'),line=el('p');if(item.number)line.append(el('span',String(item.number),'qnum classic-only'),' ');line.append(el('span',item.artist,'who'),...(justReady&&item.status==='ready'?[el('em','준비 완료','ready-lamp classic-only')]:[]),el('span',' · ','sep classic-only'),el('span',statusKo(item,index),'status-ko classic-only'),el('span',statusText(item),'status'));const qlrc=lyricsBadge(item.lyrics_status);if(qlrc)line.append(el('span',isClassic()?qlrc.ko:qlrc.text,`lrc-tag ${qlrc.cls}`));info.append(el('h3',item.title),line);
  if(item.status!=='ready'&&item.status!=='error'){const bar=el('div',undefined,'prepbar classic-only');bar.append(el('i'));info.append(bar);}
  if(item.error){const retry=el('button','Retry','retry');retry.onclick=()=>send({action:'retry',key:item.key});info.append(el('p',item.error,'error'),retry);}
  const remove=el('button','×','row-button classic-only');  // Default removes from the row menu
@@ -323,7 +324,22 @@ function lyricsMenu(){
  action('sync','Lyrics out of sync',()=>{document.querySelector('.tabs2 [data-pane=lyrics]').click();openSheet();});
 }
 $('lv-more').onclick=lyricsMenu;
-$('lv-lines').addEventListener('click',e=>{if(e.target.closest('.lv-find')&&state.current)pickLyrics(state.current);});
+$('lv-lines').addEventListener('click',async e=>{
+ const song=state?.current;if(!song)return;
+ if(e.target.closest('.lv-find'))return pickLyrics(song);
+ const gen=e.target.closest('.lv-generate');
+ if(!gen||gen.disabled)return;
+ haptic(8);setLyricsGenerating(song.key);
+ try{
+  const res=await api(`/api/songs/${encodeURIComponent(song.id)}/lyrics/transcribe`,{method:'POST'}),[,where]=APPLIED[res.applied]||APPLIED.saved;
+  lyricsStatusMap.set(song.id,'synced');for(const row of document.querySelectorAll('.song-row'))markRow(row);for(const row of document.querySelectorAll('.result[data-id]'))markClassicRow(row);
+  haptic([10,40,10]);toast(`Generated lyrics for ${song.title}${where}`);
+ }catch(error){
+  toast(error.message,undefined,'err');
+ }finally{
+  setLyricsGenerating(null);
+ }
+});
 function move(from,to){const keys=state.upcoming.map(i=>i.key);keys.splice(to,0,...keys.splice(from,1));send({action:'reorder',keys});}
 // Drag to reorder: the grip lifts a row at once; a long press anywhere else on it lifts it after 350 ms.
 document.addEventListener('touchmove',e=>{if(dragging)e.preventDefault();},{passive:false});
@@ -407,7 +423,7 @@ function songRow(song){
  const queue=async path=>{
   if(add.disabled)return;add.disabled=true;
   const before=state.upcoming.map(i=>i.key);
-  try{const item=await post(path,{id:song.id,...song.parsed});haptic([10,40,10]);flyToQueue(art);addedToast(item,path,before);}
+  try{const item=await post(path,{id:song.id,...song.parsed,duration:song.duration,source_title:song.rawTitle||''});haptic([10,40,10]);flyToQueue(art);addedToast(item,path,before);}
   catch(error){toast(error.message,undefined,'err');}finally{add.disabled=false;}
  };
  add.onclick=()=>queue('/api/queue');text.onclick=art.onclick=()=>{if(add.hidden)return songSheet(song,queue);queue('/api/queue');};
@@ -425,8 +441,21 @@ function markQueued(){
 function markRow(row){
  const at=placed.get(row.dataset.id),[,text,add,tag]=row.children,sub=text.lastChild;
  add.hidden=!!at;tag.hidden=!at;tag.textContent=at?(at.n?`#${at.n} in queue`:'Singing'):'';
- if(at&&at.item.status!=='ready'){sub.replaceChildren(el('em',at.item.status==='error'?'Error preparing':'Preparing'));}
- else if(sub.textContent!==row.plain)sub.textContent=row.plain;
+ const lrcStatus=row.song?.isSearch?lyricsStatusMap.get(row.song.id):(row.song?.has_lyrics===false?'none':null);
+ const lrc=lyricsBadge(lrcStatus);
+ if(at&&at.item.status!=='ready'){sub.replaceChildren(el('em',at.item.status==='error'?'Error preparing':at.item.status==='queued'?(at.item.lyrics_status==='checking'?'Checking lyrics':'Waiting'):'Preparing'));}
+ else if(!at&&lrc){sub.replaceChildren(el('i',lrc.text,`lrc-tag ${lrc.cls}`),row.plain);}
+ else if(sub.childElementCount||sub.textContent!==row.plain)sub.textContent=row.plain;
+}
+function markClassicRow(b){
+ const lrcNode=b.querySelector('.lrc-tag');
+ if(lrcNode){
+  const lrcStatus=b.song?.isSearch?lyricsStatusMap.get(b.song.id):(b.song?.has_lyrics===false?'none':null);
+  const lrc=lyricsBadge(lrcStatus);
+  lrcNode.hidden=!lrc;
+  lrcNode.className=lrc?`tag lrc-tag ${lrc.cls}`:'tag lrc-tag';
+  lrcNode.textContent=lrc?lrc.ko:'';
+ }
 }
 function songSheet(song,queue){
  const action=menuSheet(song);
@@ -541,7 +570,7 @@ function showLocal(){
 $('query').addEventListener('input',showLocal);
 // Search in pages of 10; "More results" appends the next page.
 let search={query:'',page:0,seen:new Set()},searchRun=0;
-const post=(path,song)=>api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:song.id,artist:song.artist,title:song.title})});
+const post=(path,song)=>{const body={id:song.id,artist:song.artist,title:song.title};if(song.duration>0)body.duration=song.duration;if(song.source_title)body.source_title=song.source_title;return api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});};
 // Result button states: add, added, failed.
 const ICONS={add:'<path d="M12 5v14M5 12h14"/>',added:'<path d="M5 12.5l4.5 4.5L19 7.5"/>',failed:'<circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.5v.01"/>'};
 function icon(node,name){node.className=`result-icon ${name}`;node.innerHTML=`<svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]}</svg>`;}
@@ -551,13 +580,15 @@ const pick=(row,next)=>{const box=el('div',undefined,'pick');box.append(row,next
 // its play-next key puts it at the front instead (moving it up if it is already waiting).
 function showResult(song,list=$('results'),wrap=pick,index=-1){
  const b=el('button',undefined,index<0?'result':'result enter');
- const image=el('img');image.src=song.thumbnail;image.alt='';const info=el('div');const title=el('strong',song.title);if(song.cached)title.append(el('span','READY','tag'));const note=el('small',undefined,'result-note classic-only');info.append(title,el('small',`${song.channel} · ${clock(song.duration)}`),note);const status=el('span');icon(status,'add');b.append(image,info,status);
+ const image=el('img');image.src=song.thumbnail;image.alt='';const info=el('div');const title=el('strong',song.title);if(song.cached)title.append(el('span','READY','tag'));const lrc=el('span',undefined,'tag lrc-tag');lrc.hidden=true;title.append(lrc);const note=el('small',undefined,'result-note classic-only');info.append(title,el('small',`${song.channel} · ${clock(song.duration)}`),note);const status=el('span');icon(status,'add');b.append(image,info,status);
+ b.dataset.id=song.id;b.song=song;markClassicRow(b);
  // Classic swaps the channel line for what happened to the add.
  const mark=(name,...text)=>{b.classList.remove('added','failed');b.classList.add(name);note.replaceChildren(...text);};
  const add=async(button,path,said,message)=>{
   button.disabled=true;const before=state.upcoming.map(i=>i.key);
   try{
-   const item=await post(path,{id:song.id,...song.parsed});icon(status,'added');mark('added',...said);haptic([10,40,10]);flyToQueue(image);
+   const srcTitle=song.source_title||(song.isSearch?song.title:'');
+   const item=await post(path,{id:song.id,...song.parsed,duration:song.duration,source_title:srcTitle});icon(status,'added');mark('added',...said);haptic([10,40,10]);flyToQueue(image);
    // Default: where it landed in the queue, with Undo. Classic keeps its own wording (classic-remote.js reads it).
    if(isClassic())toast(message);else addedToast(item,path,before);
   }
@@ -614,7 +645,9 @@ let applying=null;
 function showApplying(){
  if(!applying)return;
  const item=[state?.current,...state?.upcoming||[]].find(i=>i?.id===applying.song&&i.relyric===applying.choice),part=item?.relyric_progress;
- applying.note.textContent=part==null?'Getting these lyrics…':`Timing the words to the singing… ${Math.round(part*100)}%`;
+ if(applying.choice==='transcribe')applying.note.textContent=part==null?'Transcribing vocals…':`Transcribing vocals… ${Math.round(part*100)}%`;
+ else if(applying.unsynced)applying.note.textContent=part==null?'Aligning unsynced lyrics…':`Aligning unsynced lyrics… ${Math.round(part*100)}%`;
+ else applying.note.textContent=part==null?'Getting these lyrics…':`Timing the words to the singing… ${Math.round(part*100)}%`;
 }
 const APPLIED={stage:['On the TV now',', on the TV now'],queue:['Ready for when it plays',', ready for its turn'],saved:['Saved for next time','']};
 async function pickLyrics(song){
@@ -650,16 +683,19 @@ async function pickLyrics(song){
    for(const o of options){
     const first=!seen.has(o.language);seen.add(o.language);
     const b=el('button',undefined,'lyric-option'+(o.current?' current':'')),top=el('div');
+    const unsynced=o.synced===false;
     const gap=Math.abs(o.difference)>10?`, ${Math.abs(o.difference)}s ${o.difference>0?'longer':'shorter'} than this video`:'';
+    const alignNote=unsynced?` · aligns to vocals${capabilities.gpu?'':' (CPU may take a minute)'}`:'';
     const lines=el('span',undefined,'cnt classic-only'),figure=el('span',String(o.lines),'lcd');figure.dataset.ghost='88';lines.append(figure,'LINES',...(gap?[el('span',gap.slice(2),'gap')]:[]));
-    top.append(el('b',o.language),el('span',[o.track,o.artist,o.album].filter(Boolean).join(', ')),...(o.current?[el('em','In use')]:[]),lines);
-    b.append(top,...o.preview.map(line=>el('small',line)),el('small',`${o.lines} lines${gap}`,'count'));
+    top.append(el('b',o.language),el('span',[o.track,o.artist,o.album].filter(Boolean).join(', ')),...(unsynced?[el('em',isClassic()?'무싱크':'Unsynced','unsynced')]:[]),...(o.current?[el('em','In use')]:[]),lines);
+    b.append(top,...o.preview.map(line=>el('small',line)),el('small',`${o.lines} lines${gap}${alignNote}`,'count'));
     b.onclick=async()=>{
      for(const other of list.children)other.disabled=true;list.classList.add('applying');b.classList.add('busy');b.querySelector('.apply')?.remove();haptic(8);
-     const note=el('small',undefined,'apply'),mine={song:song.id,choice:o.id,note};note.setAttribute('role','status');b.append(note);applying=mine;showApplying();
+     const note=el('small',undefined,'apply'),mine={song:song.id,choice:o.id,note,unsynced};note.setAttribute('role','status');b.append(note);applying=mine;showApplying();
      try{
       const {applied}=await api(`/api/songs/${song.id}/lyrics`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:o.id})}),[said,where]=APPLIED[applied]||APPLIED.saved;
-      for(const row of list.querySelectorAll('.lyric-option.current')){row.classList.remove('current');row.querySelector('em')?.remove();}
+      lyricsStatusMap.set(song.id,'synced');for(const row of document.querySelectorAll('.song-row'))markRow(row);for(const row of document.querySelectorAll('.result[data-id]'))markClassicRow(row);
+      for(const row of list.querySelectorAll('.lyric-option.current')){row.classList.remove('current');row.querySelector('em:not(.unsynced):not(.ai)')?.remove();}
       b.classList.remove('busy');b.classList.add('current','done');top.insertBefore(el('em','In use'),lines);note.textContent=`✓ ${said}`;haptic([10,40,10]);
       toast(`Lyrics for ${song.title} set to ${o.track||o.language}${where}`);setTimeout(shut,1100);
      }catch(error){
@@ -671,6 +707,26 @@ async function pickLyrics(song){
     if(query||first||o.current)list.append(b);else extra.push(b);
    }
    if(extra.length){const all=el('button',undefined,'lyric-all');all.append(el('span',`${options.length}개 모두 보기 · `,'classic-only'),`Show all ${options.length} versions`);all.onclick=()=>{all.replaceWith(...extra);};list.append(all);}
+   const hasStems=Boolean(song.prepared||song.cached||[state?.current,...(state?.upcoming||[])].some(i=>i?.id===song.id&&i.status==='ready'));
+   if(capabilities.can_transcribe&&hasStems&&(!query||!options.length)){
+    const ai=el('button',undefined,'lyric-option lyric-ai'),top=el('div');
+    top.append(el('b',isClassic()?'음성에서 가사 생성 · AI':'Generate lyrics from vocals (AI)'),el('em','Beta','ai'));
+    ai.append(top,el('small',`Transcribes singing via Whisper · skips instrumentals${capabilities.gpu?'':' · may take a minute on CPU'}`));
+    ai.onclick=async()=>{
+     for(const other of list.children)other.disabled=true;list.classList.add('applying');ai.classList.add('busy');ai.querySelector('.apply')?.remove();haptic(8);
+     const note=el('small',undefined,'apply'),mine={song:song.id,choice:'transcribe',note};note.setAttribute('role','status');ai.append(note);applying=mine;showApplying();
+     try{
+      const res=await api(`/api/songs/${song.id}/lyrics/transcribe`,{method:'POST'}),[,where]=APPLIED[res.applied]||APPLIED.saved;
+      lyricsStatusMap.set(song.id,'synced');for(const row of document.querySelectorAll('.song-row'))markRow(row);for(const row of document.querySelectorAll('.result[data-id]'))markClassicRow(row);
+      ai.classList.remove('busy');ai.classList.add('done');note.textContent=`✓ Generated ${res.lines} lines`;haptic([10,40,10]);
+      toast(`Generated lyrics for ${song.title}${where}`);setTimeout(shut,1100);
+     }catch(error){
+      toast(error.message,undefined,'err');note.textContent=error.message;note.classList.add('failed');
+      for(const other of list.children)other.disabled=false;list.classList.remove('applying');ai.classList.remove('busy');
+     }finally{if(applying===mine)applying=null;}
+    };
+    list.append(ai);
+   }
   }catch(error){if(mine!==latest)return;list.replaceChildren(el('p',error.message,'error'));if(error.retryAfter)holdOff(error.retryAfter);}
  }
  show('');
@@ -721,6 +777,29 @@ function swipeable(row,song,next){
  };
  return wrap;
 }
+const lyricsStatusMap=new Map(),lyricsProbing=new Set();
+function probeLyrics(items,run){
+ const fresh=items.filter(s=>s?.id&&!lyricsStatusMap.has(s.id)&&!lyricsProbing.has(s.id));
+ if(!fresh.length)return;
+ for(let i=0;i<fresh.length;i+=8){
+  const batch=fresh.slice(i,i+8);
+  for(const s of batch)lyricsProbing.add(s.id);
+  api('/api/search/lyrics-status',{
+   method:'POST',headers:{'Content-Type':'application/json'},
+   body:JSON.stringify({items:batch.map(s=>({id:s.id,artist:s.parsed?.artist||'',title:s.parsed?.title||s.title,duration:s.duration||null,source_title:s.title||''}))}),
+  }).then(body=>{
+   if(run!==searchRun)return;
+   let changed=false;
+   for(const [id,st] of Object.entries(body?.statuses||{})){
+    if(st&&st!=='unknown'){lyricsStatusMap.set(id,st);changed=true;}
+   }
+   if(changed){
+    for(const row of document.querySelectorAll('.song-row'))markRow(row);
+    for(const row of document.querySelectorAll('.result[data-id]'))markClassicRow(row);
+   }
+  }).catch(()=>{}).finally(()=>{for(const s of batch)lyricsProbing.delete(s.id);});
+ }
+}
 async function loadPage(){
  const run=++searchRun,first=!search.page;
  $('more').disabled=true;if(first){$('results').dataset.state='loading';$('results-end').hidden=true;}
@@ -732,7 +811,8 @@ async function loadPage(){
   if(run!==searchRun)return;
   if(first)$('results').replaceChildren();
   const classic=isClassic();
-  results.forEach((s,i)=>{search.seen.add(s.id);if(classic)showResult(s,$('results'),undefined,i);else $('results').append(songRow({...s,artist:s.parsed?.artist,sub:s.channel}));});
+  results.forEach((s,i)=>{search.seen.add(s.id);if(classic)showResult({...s,isSearch:true},$('results'),undefined,i);else $('results').append(songRow({...s,artist:s.parsed?.artist,sub:s.channel,rawTitle:s.title,isSearch:true}));});
+  probeLyrics(results,run);
   $('more').hidden=results.length===0||search.page>=9;$('results').dataset.state=search.seen.size?'':'none';
   $('results-end').hidden=!$('more').hidden||!search.seen.size;
   if(!search.seen.size)$('results').append(classic?emptyNote('없음','검색 결과가 없어요','No songs found. Try the title in its original language, or just the artist.'):el('div','No matches','empty2'));
