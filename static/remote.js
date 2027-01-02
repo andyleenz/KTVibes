@@ -1,5 +1,5 @@
 import {classicRemote,toastParts,emptyNote,secondsLeft} from './classic-remote.js';
-import {$,el,connect,api,clock,throttle,prepLabel,prepStatus,syncPosition,livePosition,syncRanges,REDUCED,thumbnail} from './shared.js';
+import {$,el,connect,api,clock,throttle,prepLabel,prepStatus,syncPosition,livePosition,syncRanges,REDUCED,thumbnail,nextStickyBarHidden} from './shared.js';
 import {openLyrics,lyricsState} from './remote-lyrics.js';
 const isClassic=()=>document.body.dataset.theme==='classic';
 let state,classicUi,libraryLoaded=false;
@@ -250,6 +250,13 @@ function showQueue(before){
    for(const row of [...$('queue').children].slice(FOLD))row.classList.add('folded');
    const more=el('button',`Show ${rest.length} more`,'seeall default-only');if(minutes)more.append(el('small',`${minutes} min`));
    more.onclick=()=>{haptic(6);queueOpen=true;queueShape=null;showQueue(state);};$('queue').append(more);
+  }else if(count>FOLD&&queueOpen){
+   const less=el('button','Show less','seeall default-only');
+   less.onclick=()=>{
+    haptic(6);queueOpen=false;queueShape=null;showQueue(state);
+    if($('queue-heading').getBoundingClientRect().top<0)$('queue-heading').scrollIntoView({behavior:REDUCED.matches?'auto':'smooth',block:'start'});
+   };
+   $('queue').append(less);
   }
   if(tops.size&&!REDUCED.matches)for(const row of $('queue').children){
    if(!row.dataset.key||row.classList.contains('folded'))continue;
@@ -474,14 +481,15 @@ function showWelcome(){
 // Every word of the query appears in the song's title or artist.
 const matches=(words,song)=>words.every(w=>song.find.includes(w));
 const wordsOf=q=>q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+const isSearching=()=>Boolean($('query').value.trim()||$('results').children.length);
 function showReady(){
- const n=library.length;$('ready-block').hidden=!n;$('ready-count').textContent=songCount(n);
+ const n=library.length;$('ready-block').hidden=!n||isSearching();$('ready-count').textContent=songCount(n);
  $('ready').replaceChildren(...sorted(homeSort).slice(0,5).map(songRow));
  $('ready-all').hidden=n<=5;$('ready-all').textContent=`See all ${n}`;
 }
 function chips(box,pick){for(const b of box.querySelectorAll('button'))b.onclick=()=>{haptic(6);for(const o of box.children)o.setAttribute('aria-pressed',o===b);pick(b.dataset.sort);};}
 chips($('ready-chips'),sort=>{homeSort=sort;showReady();});
-chips($('library-chips'),sort=>{librarySort=sort;showLibrary();$('library').scrollTop=0;});
+chips($('library-chips'),sort=>{librarySort=sort;showLibrary();$('library').scrollTop=0;$('library')._resetHeader?.();});
 // Rows are built once per songbook and only moved or hidden after that, so a thousand songs stay quick.
 function showLibrary(){
  if($('library').hidden)return;
@@ -504,23 +512,42 @@ function filterLibrary(){
  }
  $('library-rail').replaceChildren(...letters.map(l=>{const b=el('button',l);b.dataset.letter=l;b.tabIndex=-1;return b;}));
  $('library-rail').hidden=librarySort!=='az'||letters.length<2;
+ if($('library').scrollTop<=16)$('library')._resetHeader?.();
 }
 $('library-filter').oninput=filterLibrary;
 // Slide a finger down the rail to scrub through the letters, as in Contacts.
 {
  const rail=$('library-rail');let last;
  const jump=e=>{const b=document.elementFromPoint(e.clientX,e.clientY)?.closest('#library-rail button');if(!b||b===last)return;last?.classList.remove('on');last=b;b.classList.add('on');haptic(4);
+  const sheet=$('library'),barOffset=!sheet.classList.contains('top-hidden')?(sheet.querySelector('.lib-top')?.offsetHeight||0):0;
   const h=$('library-list').querySelector(`.letter[data-letter="${CSS.escape(b.dataset.letter)}"]`);// A stuck header reports where it sticks, so measure from the first row under it.
-  const row=h?.nextElementSibling;if(row)$('library').scrollTop=row.offsetTop-h.offsetHeight;};
- rail.addEventListener('pointerdown',e=>{try{rail.setPointerCapture(e.pointerId);}catch{}jump(e);});
+  const row=h?.nextElementSibling;if(row)sheet.scrollTop=Math.max(0,row.offsetTop-h.offsetHeight-barOffset);};
+ rail.addEventListener('pointerdown',e=>{$('library').dataset.scrubbing='1';try{rail.setPointerCapture(e.pointerId);}catch{}jump(e);});
  rail.addEventListener('pointermove',e=>{if(e.buttons||e.pointerType!=='mouse')jump(e);});
- const done=()=>{last?.classList.remove('on');last=null;};rail.addEventListener('pointerup',done);rail.addEventListener('pointercancel',done);
+ const done=()=>{delete $('library').dataset.scrubbing;last?.classList.remove('on');last=null;};rail.addEventListener('pointerup',done);rail.addEventListener('pointercancel',done);
 }
+function wireStickyHeader(sheet){
+ let lastTop=0,hidden=false,accum=0;
+ sheet._resetHeader=()=>{lastTop=0;hidden=false;accum=0;sheet.classList.remove('top-hidden','scrolled');};
+ sheet.addEventListener('scroll',()=>{
+  const top=sheet.scrollTop,maxScroll=Math.max(0,sheet.scrollHeight-sheet.clientHeight);
+  sheet.classList.toggle('scrolled',top>4);
+  if(sheet.dataset.scrubbing){
+   lastTop=Math.max(0,Math.min(top,maxScroll));accum=0;
+   if(top<=16){hidden=false;sheet.classList.remove('top-hidden');}
+   return;
+  }
+  const next=nextStickyBarHidden({scrollTop:top,lastTop,hidden,accum,maxScroll});
+  lastTop=next.lastTop;hidden=next.hidden;accum=next.accum;
+  sheet.classList.toggle('top-hidden',hidden);
+ },{passive:true});
+}
+for(const sheet of document.querySelectorAll('.library'))wireStickyHeader(sheet);
 // The library opens as its own history entry, so the phone's Back button closes it.
 function openLibrary(){
  $('library').hidden=false;document.body.classList.add('library-open');history.pushState({library:true},'');
  for(const o of $('library-chips').children)o.setAttribute('aria-pressed',o.dataset.sort===librarySort);
- showLibrary();$('library').scrollTop=0;
+ showLibrary();$('library').scrollTop=0;$('library')._resetHeader?.();
  if(!REDUCED.matches)$('library').animate([{opacity:0,transform:'translateY(24px)'},{opacity:1,transform:'none'}],{duration:320,easing:'cubic-bezier(.2,0,0,1)'});
 }
 function closeLibrary(){$('library').hidden=true;document.body.classList.remove('library-open');}
@@ -531,6 +558,7 @@ addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('library').hidden&&!docum
 // Search: songs already prepared that match, filtered here as you type, sit above YouTube's results.
 function showLocal(){
  const q=$('query').value.trim().toLowerCase(),on=!!q&&!isClassic();
+ $('ready-block').hidden=!library.length||isSearching();
  showWelcome();
  const words=on?wordsOf(q):[],hits=on?library.filter(s=>matches(words,s)).sort((a,b)=>recency(b)-recency(a)):[];
  $('local-block').hidden=!hits.length;if(!hits.length)return;  // nothing ready matches: YouTube's results stand alone
@@ -750,7 +778,15 @@ function pickSuggestion(text){$('query').value=text;hideSuggestions();$('search-
 function markSuggestion(index){const items=[...$('suggestions').children];suggestIndex=(index+items.length+1)%(items.length+1)-1;items.forEach((li,i)=>li.setAttribute('aria-selected',i===suggestIndex));}
 $('query').oninput=()=>{
  clearTimeout(suggestTimer);const q=$('query').value.trim(),run=++suggestRun;$('clear').hidden=!$('query').value;
- if(!q)return hideSuggestions();
+ if(!q){
+  hideSuggestions();
+  if(!$('query').value&&($('results').children.length||!$('more-head').hidden)){
+   searchRun++;$('results').replaceChildren();$('results').dataset.state='';
+   $('more').hidden=$('results-end').hidden=$('more-head').hidden=true;
+   showLocal();
+  }
+  return;
+ }
  suggestTimer=setTimeout(async()=>{
   const list=await api(`/api/suggest?q=${encodeURIComponent(q)}`).catch(()=>[]);
   if(run!==suggestRun||document.activeElement!==$('query'))return;
@@ -767,7 +803,7 @@ $('query').onkeydown=e=>{
 $('query').onblur=()=>setTimeout(hideSuggestions,100);
 $('clear').onclick=()=>{$('query').value='';$('clear').hidden=true;searchRun++;$('results').replaceChildren();$('more').hidden=$('results-end').hidden=$('more-head').hidden=true;showLocal();$('query').focus();};
 $('search-form').onsubmit=e=>{
- e.preventDefault();suggestRun++;hideSuggestions();search={query:$('query').value.trim(),page:0,seen:new Set()};$('more').hidden=true;loadPage();
+ e.preventDefault();suggestRun++;hideSuggestions();search={query:$('query').value.trim(),page:0,seen:new Set()};$('more').hidden=true;$('ready-block').hidden=!library.length||isSearching();loadPage();
  $('query').blur();showResults();  // drop the keyboard so results have the screen
 };
 // Search stays pinned but results don't: from further down, bring them up under the bar.
