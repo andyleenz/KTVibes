@@ -1,5 +1,6 @@
 # Set up an isolated Python 3.12 .venv in this repo with AMD's official Windows ROCm 7.2.1 PyTorch wheels.
 # Supported hardware: Windows 11 with RX 7000 / RX 9000 / Radeon PRO W7000 / Ryzen AI 300+ & matching Adrenalin driver.
+param([switch]$WithWhisper)
 $ErrorActionPreference = "Stop"
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 $DesktopTools = Join-Path $env:LOCALAPPDATA "Programs\KTVibes\tools"
@@ -56,6 +57,13 @@ try {
         pytest pytest-asyncio
     & $uv pip install --python $VenvPy --no-deps -e .
     if ($LASTEXITCODE -ne 0) { throw "KTVibes dependency install failed" }
+
+    if ($WithWhisper) {
+        # Install Whisper alignment packages without letting PyPI torch overwrite ROCm torch.
+        & $uv pip install --python $VenvPy --no-deps "stable-ts>=2.19" openai-whisper
+        & $uv pip install --python $VenvPy tiktoken more-itertools numba regex
+        if ($LASTEXITCODE -ne 0) { throw "Whisper optional dependency install failed" }
+    }
 
     & $VenvPy -c "import ktvibes; from ktvibes import device; print('Ready! Selected:', device.describe(device.select()))"
 }

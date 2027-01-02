@@ -24,7 +24,7 @@ def select() -> str:
 
     Respects KTVIBES_DEVICE (e.g. 'cpu', 'cuda:0', 'cuda:1', 'xpu', 'mps') when set.
     """
-    override = os.environ.get("KTVIBES_DEVICE", "").strip()
+    override = os.environ.get("KTVIBES_DEVICE", "").strip().lower()
     if override:
         return override
     import torch
@@ -40,17 +40,18 @@ def select() -> str:
 def describe(device: str) -> str:
     """Human-readable label for logging (e.g. 'cuda:0 (AMD Radeon RX 9070 XT, 15.9 GiB)')."""
     import torch
-    if device.startswith("cuda") and torch.cuda.is_available():
-        index = int(device.split(":", 1)[1]) if ":" in device else 0
+    dev = device.strip().lower()
+    if dev.startswith("cuda") and torch.cuda.is_available():
         try:
+            index = int(dev.split(":", 1)[1]) if ":" in dev else 0
             props = torch.cuda.get_device_properties(index)
             vram = props.total_memory / (1024 ** 3)
             return f"{device} ({props.name}, {vram:.1f} GiB)"
         except Exception:
             return device
-    if device.startswith("xpu") and hasattr(torch, "xpu") and torch.xpu.is_available():
-        index = int(device.split(":", 1)[1]) if ":" in device else 0
+    if dev.startswith("xpu") and hasattr(torch, "xpu") and torch.xpu.is_available():
         try:
+            index = int(dev.split(":", 1)[1]) if ":" in dev else 0
             return f"{device} ({torch.xpu.get_device_name(index)})"
         except Exception:
             return device

@@ -1143,3 +1143,45 @@ class DeviceSelectionTests(unittest.TestCase):
         self.assertEqual(_bucket_length(6 * sr, sr), 16 * sr)
         self.assertEqual(_bucket_length(30 * sr, sr), 36 * sr)
         self.assertEqual(_bucket_length(40 * sr, sr), 48 * sr)
+
+    def test_override_env_is_lowercased_and_describe_handles_bad_index(self):
+        from unittest.mock import patch
+        from ktvibes import device
+        with patch.dict(os.environ, {"KTVIBES_DEVICE": "CUDA:0"}):
+            self.assertEqual(device.select(), "cuda:0")
+        with patch.dict("sys.modules", {"torch": self._fake_torch(cuda_devices=[{"name": "GPU", "is_integrated": 0, "total_memory": 8 * 1024**3}], xpu=True)}):
+            self.assertEqual(device.describe("cuda:bad"), "cuda:bad")
+            self.assertEqual(device.describe("xpu:bad"), "xpu:bad")
+
+    def test_emit_pads_on_device_and_slices_valid_frames(self):
+        from unittest.mock import patch
+        import torch
+        from ktvibes.align import _emit
+        seen = {}
+        class FakeModel:
+            def __call__(self, x, lengths=None):
+                seen["shape"] = tuple(x.shape)
+                seen["lengths"] = lengths.tolist() if lengths is not None else None
+                return torch.arange(x.shape[1] // 100, dtype=torch.float32)[None, :, None], torch.tensor([12])
+        clip = torch.zeros(16000, dtype=torch.float32)
+        orig_zeros = torch.zeros
+        orig_tensor = torch.tensor
+        def fake_zeros(*args, **kwargs):
+            seen["zeros_device"] = kwargs.get("device")
+            kwargs["device"] = torch.device("cpu")
+            return orig_zeros(*args, **kwargs)
+        def fake_tensor(*args, **kwargs):
+            seen.setdefault("lengths_device", kwargs.get("device"))
+            kwargs["device"] = torch.device("cpu")
+            return orig_tensor(*args, **kwargs)
+        class FakeMPS:
+            type = "mps"
+        with patch.object(torch, "zeros", side_effect=fake_zeros), \
+             patch.object(torch, "tensor", side_effect=fake_tensor), \
+             patch.object(torch.Tensor, "to", lambda self, *a, **kw: self):
+            out = _emit(FakeModel(), clip, 16000, FakeMPS())
+        self.assertEqual(seen["shape"], (1, 5 * 16000))
+        self.assertEqual(seen["lengths"], [16000])
+        self.assertIsInstance(seen["zeros_device"], FakeMPS)
+        self.assertIsInstance(seen["lengths_device"], FakeMPS)
+        self.assertEqual(tuple(out.shape), (12, 1))

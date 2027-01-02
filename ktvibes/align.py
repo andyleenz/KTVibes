@@ -14,6 +14,7 @@ from .lyrics import CJK, HANGUL, echo, japanese, line_end, romaji, romanize, spl
 log = logging.getLogger(__name__)
 
 _bundle = _model = None
+_warmed = False
 _lock = threading.Lock()
 HAN = re.compile(r"[㐀-鿿豈-﫿]")
 MIN_SCORE = 0.2  # Mean token probability below this means the aligner is guessing.
@@ -50,8 +51,20 @@ def _load():
 
 def warm():
     """Load the model ahead of the first song, so its preparation doesn't wait on it."""
+    global _warmed
     with _lock:
-        _load()
+        bundle, model = _load()
+        if not _warmed:
+            try:
+                import torch
+                dev = next(model.parameters()).device
+                if dev.type != "cpu":
+                    sr = int(bundle.sample_rate)
+                    for sec in GPU_BUCKETS:
+                        _emit(model, torch.zeros(sec * sr, dtype=torch.float32), sr, dev)
+                _warmed = True
+            except Exception:
+                log.debug("Alignment bucket warmup skipped", exc_info=True)
 
 def runs(lines: list[dict], words: dict[int, list[str]], longest: float = 30) -> list[list[int]]:
     """Consecutive lines to align together, so the sung audio (not the LRC stamps) decides where one
@@ -76,7 +89,7 @@ def runs(lines: list[dict], words: dict[int, list[str]], longest: float = 30) ->
 # Fixed GPU bucket durations (seconds). Padding clips to a tiny set of fixed lengths with a
 # lengths mask prevents MIOpen/cuDNN from searching/recompiling Conv1d kernels on every unique
 # clip length (which otherwise makes per-line retries take 30-50+ s on AMD ROCm).
-GPU_BUCKETS = (5, 16, 36)
+GPU_BUCKETS = (5, 16, 36, 48)
 
 def _bucket_length(samples: int, rate: int) -> int:
     for seconds in GPU_BUCKETS:
@@ -94,15 +107,15 @@ def _emit(model, clip, rate: int, device):
             emission, _ = model(clip[None])
             return emission[0]
         target = _bucket_length(n, rate)
-        buf = torch.zeros(target, dtype=clip.dtype)
-        buf[:n] = clip
+        buf = torch.zeros((1, target), dtype=clip.dtype, device=device)
+        buf[0, :n] = clip.to(device)
         lengths = torch.tensor([n], device=device)
         if device.type == "cuda":
             with torch.amp.autocast("cuda", dtype=torch.float16):
-                emission, out_lengths = model(buf[None].to(device), lengths)
+                emission, out_lengths = model(buf, lengths)
             emission = emission.float()
         else:
-            emission, out_lengths = model(buf[None].to(device), lengths)
+            emission, out_lengths = model(buf, lengths)
         valid = int(out_lengths[0].item()) if out_lengths is not None else emission.shape[1]
         emission = emission[0, :valid]
         if device.type != "cuda" or torch.version.hip:
