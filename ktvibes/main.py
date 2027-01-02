@@ -253,6 +253,9 @@ async def delete_song(video_id: str):
     if state.queued(video_id):
         raise HTTPException(409, "Remove it from the queue first")
     state.played.pop(video_id, None)
+    state.played_meta.pop(video_id, None)
+    state._meta_cache.pop(video_id, None)
+    state._sung_cache = None
     if folder.is_symlink():
         folder.unlink()
     elif folder.is_dir():

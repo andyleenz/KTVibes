@@ -5,6 +5,7 @@ Notable changes to KTVibes. To get the latest version, see [Updating](README.md#
 ## [Unreleased]
 
 ### Added
+- Session "Sung" marks (such as `Sung 1h ago` in Default and `부른 곡 · 1시간 전` in Classic) appear on search results, Ready to sing, the library and the songbook, including for other uploads of the same song (like M/V vs. lyrics versions) and songs currently singing or queued. Marks follow a 6-hour idle gap across restarts without blocking encores.
 - Download videos, in the remote's settings under Screen: turn it off to skip music videos for new songs on a slow connection. Videos already downloaded still play. The choice is kept across restarts. *(Suggested by [Felix Kaspar](https://github.com/LaserKaspar).)*
 
 ### Changed
