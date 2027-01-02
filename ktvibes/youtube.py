@@ -44,8 +44,8 @@ def is_music(title: str, duration) -> bool:
     """A plausible single song: 1-10 minutes, and not a reaction, lesson, mix or similar."""
     return not NOT_MUSIC.search(title or "") and (duration is None or 60 <= duration <= 600)
 
-def search(query: str, page: int = 0, size: int = 10) -> list[dict]:
-    """One page of results; YouTube search has no offset, so later pages fetch the earlier ones too."""
+def search(query: str, page: int = 0, size: int = 20) -> list[dict]:
+    """One page of results (20 raw YouTube items = one Innertube search page); later pages fetch the earlier ones too."""
     import yt_dlp
     first, last = page * size + 1, (page + 1) * size
     with yt_dlp.YoutubeDL({**base_options(), "extract_flat": True, "quiet": True, "noprogress": True, "skip_download": True,

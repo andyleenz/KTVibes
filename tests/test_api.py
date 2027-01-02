@@ -523,6 +523,11 @@ class APITests(unittest.TestCase):
             search.assert_called_once_with('晴天', 2)
             self.assertEqual(self.client.get('/api/search', params={'q': 'x', 'page': 10}).status_code, 422)
 
+    def test_remote_includes_search_sheet_and_less_button(self):
+        page = self.client.get('/remote').text
+        for element_id in ('id="search-sheet"', 'id="search-back"', 'id="search-sheet-more"', 'id="less"'):
+            self.assertIn(element_id, page)
+
 
 class PlayNextTests(unittest.IsolatedAsyncioTestCase):
     """State.add_next, behind the remote's play-next key and Classic's 우선예약 (kept here, beside its endpoint)."""
