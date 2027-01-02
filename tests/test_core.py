@@ -1253,11 +1253,13 @@ class YouTubeResilienceTests(unittest.TestCase):
         from ktvibes import youtube
         youtube._search_cache.clear()
         youtube._recent_info.clear()
+        youtube._rate_limited_until = 0.0
 
     def tearDown(self):
         from ktvibes import youtube
         youtube._search_cache.clear()
         youtube._recent_info.clear()
+        youtube._rate_limited_until = 0.0
 
     @staticmethod
     def _fake_yt_dlp(extract_fn, process_fn=None, error_cls=None):
@@ -1709,3 +1711,38 @@ class LookaheadWorkerTests(unittest.IsolatedAsyncioTestCase):
                 task2.cancel()
                 with self.assertRaises(asyncio.CancelledError):
                     await task2
+
+    async def test_cached_songs_bypass_cooldown_and_lookahead_cap(self):
+        from ktvibes import worker
+        state = State()
+        state.video_download = "off"
+        downloaded = []
+        download, separate, no_lyrics, info = self._setup_fake_prep(downloaded)
+        with tempfile.TemporaryDirectory() as temp, \
+             patch.object(worker, "warm_models"), \
+             patch.object(worker, "warm_ytdlp"), \
+             patch.object(worker, "LOOKAHEAD", 2), \
+             patch.object(worker, "COOLDOWN_MIN", 5.0), \
+             patch.object(worker, "COOLDOWN_JITTER", 0.0), \
+             patch.object(worker.youtube, "download", side_effect=download), \
+             patch.object(worker, "separate", side_effect=separate), \
+             patch.object(worker.stems, "song_end", return_value=99.0), \
+             patch.object(worker.sf, "info", return_value=info), \
+             patch.object(worker.lyrics, "fetch", side_effect=no_lyrics):
+            cache = Path(temp)
+            items = [await state.add(f"{n:011d}", "A", f"Song {n}") for n in range(5)]
+            # Song 3 (beyond LOOKAHEAD=2) already has cached audio on disk; Song 4 does not.
+            (cache / items[3]["id"]).mkdir()
+            (cache / items[3]["id"] / "audio.m4a").touch()
+            task = asyncio.create_task(worker.run(state, cache))
+            try:
+                # Songs 0 & 1 prepare immediately; Song 2 waits on cooldown, so cached Song 3 runs immediately!
+                await self._until(lambda: state.current is items[0] and items[1]["status"] == "ready" and items[3]["status"] == "ready", timeout=2.0)
+                await asyncio.sleep(0.05)
+                self.assertEqual(downloaded, [items[0]["id"], items[1]["id"]])
+                self.assertEqual(items[2]["status"], "queued")
+                self.assertEqual(items[4]["status"], "queued")
+            finally:
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task

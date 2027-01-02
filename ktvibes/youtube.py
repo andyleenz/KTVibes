@@ -32,6 +32,8 @@ INFO_TTL = 1800
 INFO_CACHE_MAX = 16
 _info_lock = threading.Lock()
 _recent_info: dict[str, tuple[float, dict]] = {}
+_rate_lock = threading.Lock()
+_rate_limited_until = 0.0
 
 def configure_cache(cache: Path) -> None:
     """Point the yt-dlp sidecar updater/loader at KTVibes' cache directory."""
@@ -323,6 +325,25 @@ def _take_info(video_id: str) -> dict | None:
     stamp, clean = entry
     return clean if time.monotonic() - stamp <= INFO_TTL else None
 
+def has_cached_info(video_id: str) -> bool:
+    with _info_lock:
+        entry = _recent_info.get(video_id)
+        if entry is None:
+            return False
+        if time.monotonic() - entry[0] > INFO_TTL:
+            _recent_info.pop(video_id, None)
+            return False
+        return True
+
+def note_rate_limit(cooldown: float = 15.0) -> None:
+    global _rate_limited_until
+    with _rate_lock:
+        _rate_limited_until = max(_rate_limited_until, time.monotonic() + cooldown)
+
+def rate_limited_until() -> float:
+    with _rate_lock:
+        return _rate_limited_until
+
 def _with_progress(options: dict, progress) -> dict:
     if not progress:
         return options
@@ -344,7 +365,10 @@ def _extract(options: dict, video_id: str, progress=None, attempts: int = 4) -> 
             with yt_dlp.YoutubeDL(options) as ydl:
                 return ydl.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=True)
         except yt_dlp.utils.DownloadError as error:
-            if "403" not in str(error) or is_rate_limited(error) or attempt == attempts - 1:
+            if is_rate_limited(error):
+                note_rate_limit()
+                raise
+            if "403" not in str(error) or attempt == attempts - 1:
                 raise
             time.sleep(3 * (attempt + 1))
 
@@ -410,7 +434,10 @@ def download_video(video_id: str, directory: Path, progress=None) -> None:
                 with yt_dlp.YoutubeDL(_with_progress(video_options, progress)) as ydl:
                     ydl.process_ie_result(cached_info, download=True)
             except yt_dlp.utils.YoutubeDLError as error:
-                if "Requested format is not available" in str(error) or is_rate_limited(error):
+                if is_rate_limited(error):
+                    note_rate_limit()
+                    raise
+                if "Requested format is not available" in str(error):
                     raise
                 source.unlink(missing_ok=True)
                 time.sleep(3)

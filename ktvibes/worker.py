@@ -114,9 +114,16 @@ videos = {}
 def cooldown_seconds() -> float:
     return random.uniform(COOLDOWN_MIN, COOLDOWN_MIN + COOLDOWN_JITTER) if COOLDOWN_MIN > 0 else 0.0
 
-def next_to_prepare(state, limit: int | None = None) -> dict | None:
+def next_to_prepare(state, limit: int | None = None, *, cache: Path | None = None, local_only: bool = False) -> dict | None:
+    if local_only:
+        if cache is None:
+            return None
+        return next((i for i in state.upcoming if i["status"] == "queued" and not needs_audio_download(cache / i["id"])), None)
     window = [i for i in state.upcoming if i["status"] != "error"][:LOOKAHEAD if limit is None else limit]
-    return next((i for i in window if i["status"] == "queued"), None)
+    item = next((i for i in window if i["status"] == "queued"), None)
+    if item is not None or cache is None:
+        return item
+    return next((i for i in state.upcoming if i["status"] == "queued" and not needs_audio_download(cache / i["id"])), None)
 
 def needs_audio_download(folder: Path) -> bool:
     return not stems.ready(folder) and not stems.prepared(folder) and not (folder / "audio.m4a").is_file()
@@ -171,11 +178,15 @@ async def prepare(state, cache: Path, background: set):
     async def next_video(video_id, folder):
         # One at a time, so videos for a long queue don't crowd out the audio the next song needs.
         async with one_video:
+            if not youtube.has_cached_info(video_id):
+                wait = youtube.rate_limited_until() - time.monotonic()
+                if wait > 0:
+                    await asyncio.sleep(wait)
             if state.queued(video_id) and state.video_download == "on":  # either may have changed during the wait
                 return await asyncio.to_thread(fetch_video, video_id, folder)
     while True:
         state.wake.clear()
-        item = next_to_prepare(state)
+        item = next_to_prepare(state, cache=cache)
         if item is None:
             await state.wake.wait()
             continue
@@ -183,13 +194,18 @@ async def prepare(state, cache: Path, background: set):
         if needs_audio_download(folder):
             now = time.monotonic()
             buffered = state.current is not None and any(i["status"] == "ready" for i in state.upcoming)
-            deadline = max(rate_limited_until, next_download_at if buffered else 0.0)
+            deadline = max(rate_limited_until, youtube.rate_limited_until(), next_download_at if buffered else 0.0)
             if deadline > now:
-                try:
-                    await asyncio.wait_for(state.wake.wait(), timeout=deadline - now)
-                except TimeoutError:
-                    pass
-                continue
+                cached_item = next_to_prepare(state, cache=cache, local_only=True)
+                if cached_item is not None:
+                    item = cached_item
+                    folder = cache / item["id"]
+                else:
+                    try:
+                        await asyncio.wait_for(state.wake.wait(), timeout=deadline - now)
+                    except TimeoutError:
+                        pass
+                    continue
         def check():
             # A removed song stops holding up the queue; a download already running finishes on its own.
             if item is not state.current and item not in state.upcoming:
