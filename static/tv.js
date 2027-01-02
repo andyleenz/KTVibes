@@ -118,8 +118,9 @@ function relayout(){shownPair='';lyricsPositioned=false;splitDone=false;lastActi
 // A backing-vocal line "(…)" keeps the lead line it is sung over on screen.
 const GAP=4,HOLD=1,LEAD=1.5;  // seconds: a break this long clears the screen, HOLD after the last line ends; LEAD: least warning before a line is sung
 const startOf=i=>lyrics[i]?(lyrics[i].start??lyrics[i].t):Infinity;
-const endOf=i=>lyrics[i]?.units?.at(-1)?.[2]??startOf(i+1);
-const breakAfter=i=>i>=0&&startOf(i+1)-endOf(i)>GAP;
+const endOf=i=>lyrics[i]?.units?.at(-1)?.[2]??(lyrics[i]?.text?startOf(i+1):startOf(i));
+const lineEnd=i=>{const lead=lyrics[i]?.over;return Math.max(endOf(i),lead!=null?endOf(lead):-Infinity);};
+const breakAfter=i=>i>=0&&startOf(i+1)-lineEnd(i)>GAP;
 function twoLines(index,time){
  if(firstLine<0)return;
  if(!splitDone&&$('lyrics').clientWidth){splitDone=true;fitSong();if(splitLong()){activeLine=-1;lyricsPositioned=false;return;}}
