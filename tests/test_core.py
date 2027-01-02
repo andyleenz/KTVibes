@@ -1245,3 +1245,106 @@ class MusicEndTest(unittest.TestCase):
             self.stem(folder, 5, 4)
             (Path(folder) / "vocals.opus").write_bytes(b"not audio")
             self.assertIsNone(stems.song_end(Path(folder)))
+
+
+class DeviceSelectionTests(unittest.TestCase):
+    def _fake_torch(self, *, cuda_devices=(), xpu=False, mps=False):
+        from types import SimpleNamespace
+        cuda = SimpleNamespace(
+            is_available=lambda: bool(cuda_devices),
+            device_count=lambda: len(cuda_devices),
+            get_device_properties=lambda i: SimpleNamespace(**cuda_devices[i]),
+        )
+        return SimpleNamespace(
+            cuda=cuda,
+            xpu=SimpleNamespace(is_available=lambda: xpu, get_device_name=lambda i: "Intel Arc"),
+            backends=SimpleNamespace(mps=SimpleNamespace(is_available=lambda: mps)),
+        )
+
+    def test_override_env_takes_precedence(self):
+        from unittest.mock import patch
+        from ktvibes import device
+        with patch.dict(os.environ, {"KTVIBES_DEVICE": "cpu"}):
+            self.assertEqual(device.select(), "cpu")
+
+    def test_prefers_discrete_gpu_over_integrated_even_with_more_shared_memory(self):
+        from unittest.mock import patch
+        from ktvibes import device
+        fake = self._fake_torch(cuda_devices=[
+            {"name": "AMD Radeon(TM) Graphics", "is_integrated": 1, "total_memory": 32 * 1024**3},
+            {"name": "AMD Radeon RX 9070 XT", "is_integrated": 0, "total_memory": 16 * 1024**3},
+        ])
+        with patch.dict(os.environ, {"KTVIBES_DEVICE": ""}), patch.dict("sys.modules", {"torch": fake}):
+            self.assertEqual(device.select(), "cuda:1")
+
+    def test_breaks_ties_between_discrete_gpus_by_vram(self):
+        from unittest.mock import patch
+        from ktvibes import device
+        fake = self._fake_torch(cuda_devices=[
+            {"name": "GPU Small", "is_integrated": 0, "total_memory": 8 * 1024**3},
+            {"name": "GPU Large", "is_integrated": 0, "total_memory": 24 * 1024**3},
+        ])
+        with patch.dict(os.environ, {"KTVIBES_DEVICE": ""}), patch.dict("sys.modules", {"torch": fake}):
+            self.assertEqual(device.select(), "cuda:1")
+
+    def test_falls_back_through_xpu_mps_and_cpu(self):
+        from unittest.mock import patch
+        from ktvibes import device
+        with patch.dict(os.environ, {"KTVIBES_DEVICE": ""}):
+            with patch.dict("sys.modules", {"torch": self._fake_torch(xpu=True)}):
+                self.assertEqual(device.select(), "xpu")
+            with patch.dict("sys.modules", {"torch": self._fake_torch(mps=True)}):
+                self.assertEqual(device.select(), "mps")
+            with patch.dict("sys.modules", {"torch": self._fake_torch()}):
+                self.assertEqual(device.select(), "cpu")
+
+    def test_align_bucket_length_rounds_up_to_fixed_buckets(self):
+        from ktvibes.align import _bucket_length
+        sr = 16000
+        self.assertEqual(_bucket_length(2 * sr, sr), 5 * sr)
+        self.assertEqual(_bucket_length(5 * sr, sr), 5 * sr)
+        self.assertEqual(_bucket_length(6 * sr, sr), 16 * sr)
+        self.assertEqual(_bucket_length(30 * sr, sr), 36 * sr)
+        self.assertEqual(_bucket_length(40 * sr, sr), 48 * sr)
+
+    def test_override_env_is_lowercased_and_describe_handles_bad_index(self):
+        from unittest.mock import patch
+        from ktvibes import device
+        with patch.dict(os.environ, {"KTVIBES_DEVICE": "CUDA:0"}):
+            self.assertEqual(device.select(), "cuda:0")
+        with patch.dict("sys.modules", {"torch": self._fake_torch(cuda_devices=[{"name": "GPU", "is_integrated": 0, "total_memory": 8 * 1024**3}], xpu=True)}):
+            self.assertEqual(device.describe("cuda:bad"), "cuda:bad")
+            self.assertEqual(device.describe("xpu:bad"), "xpu:bad")
+
+    def test_emit_pads_on_device_and_slices_valid_frames(self):
+        from unittest.mock import patch
+        import torch
+        from ktvibes.align import _emit
+        seen = {}
+        class FakeModel:
+            def __call__(self, x, lengths=None):
+                seen["shape"] = tuple(x.shape)
+                seen["lengths"] = lengths.tolist() if lengths is not None else None
+                return torch.arange(x.shape[1] // 100, dtype=torch.float32)[None, :, None], torch.tensor([12])
+        clip = torch.zeros(16000, dtype=torch.float32)
+        orig_zeros = torch.zeros
+        orig_tensor = torch.tensor
+        def fake_zeros(*args, **kwargs):
+            seen["zeros_device"] = kwargs.get("device")
+            kwargs["device"] = torch.device("cpu")
+            return orig_zeros(*args, **kwargs)
+        def fake_tensor(*args, **kwargs):
+            seen.setdefault("lengths_device", kwargs.get("device"))
+            kwargs["device"] = torch.device("cpu")
+            return orig_tensor(*args, **kwargs)
+        class FakeMPS:
+            type = "mps"
+        with patch.object(torch, "zeros", side_effect=fake_zeros), \
+             patch.object(torch, "tensor", side_effect=fake_tensor), \
+             patch.object(torch.Tensor, "to", lambda self, *a, **kw: self):
+            out = _emit(FakeModel(), clip, 16000, FakeMPS())
+        self.assertEqual(seen["shape"], (1, 5 * 16000))
+        self.assertEqual(seen["lengths"], [16000])
+        self.assertIsInstance(seen["zeros_device"], FakeMPS)
+        self.assertIsInstance(seen["lengths_device"], FakeMPS)
+        self.assertEqual(tuple(out.shape), (12, 1))
