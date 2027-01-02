@@ -183,7 +183,7 @@ function roomLeft(){if(!state?.room_ends)return;const left=secondsLeft(state),en
  $('room-left').textContent=left?`${Math.ceil(left/60)}분 left`:'Time is up';$('room-end').textContent=`${end} 종료`;}
 setInterval(roomLeft,1000);
 for(const b of document.querySelectorAll('[data-minutes]'))b.onclick=()=>{haptic(6);send({action:'add_time',minutes:+b.dataset.minutes});};
-addEventListener('keydown',e=>{if(e.key==='Escape'&&!document.querySelector('.lyric-sheet'))closeSheet();});
+addEventListener('keydown',e=>{if(e.key==='Escape'&&document.body.classList.contains('sheet-open')&&!document.querySelector('.lyric-sheet')){e.stopImmediatePropagation();closeSheet();}});
 // Swipe a sheet down to dismiss it, as on iOS. A drag from the handle or the top of the sheet, or from anywhere
 // once its content is scrolled to the top, carries the sheet with the finger while the scrim fades; letting go past
 // 30% of its height, or with a downward flick, closes it, otherwise it springs back. Sliders keep their drags.
@@ -533,7 +533,7 @@ function dismissLibrary(){
 $('ready-all').onclick=openLibrary;
 $('library-back').onclick=dismissLibrary;
 addEventListener('popstate',()=>{if(!$('library').hidden&&!history.state?.library){libraryHistory=false;closeLibrary();}});  // only when its own entry was popped
-addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('library').hidden&&!document.body.classList.contains('sheet-open')&&!document.querySelector('.lyric-sheet'))dismissLibrary();});
+addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('library').hidden&&!document.body.classList.contains('sheet-open')&&!document.body.classList.contains('lyrics-open')&&!document.querySelector('.lyric-sheet')){e.stopImmediatePropagation();dismissLibrary();}});
 // Search: songs already prepared that match, filtered here as you type, sit above YouTube's results.
 function showLocal(){
  const q=$('query').value.trim().toLowerCase(),on=!!q&&!isClassic();
@@ -609,7 +609,7 @@ function bottomSheet(onShut){
   sheet.animate([{opacity:getComputedStyle(sheet).opacity},{opacity:0}],{duration:time,fill:'forwards'});
   panel.animate([{transform:from},{transform:'translateY(100%)'}],{duration:time,easing:'cubic-bezier(.4,0,1,1)',fill:'forwards'}).finished.then(()=>sheet.remove());
  };
- const escape=e=>{if(e.key==='Escape')shut();};addEventListener('keydown',escape);
+ const escape=e=>{if(e.key==='Escape'){e.stopImmediatePropagation();shut();}};addEventListener('keydown',escape);
  handle.onclick=shut;sheet.onclick=e=>{if(e.target===sheet)shut();};
  dragToClose(panel,shut,f=>{sheet.style.opacity=f??'';},{get scrollTop(){return panel.querySelector('.lyric-options')?.scrollTop||0;}});
  return {sheet,panel,shut};

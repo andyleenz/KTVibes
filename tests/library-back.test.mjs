@@ -13,3 +13,17 @@ test('library Back button closes synchronously before calling history.back() (Pi
  const backAt=body.indexOf('history.back()');
  assert.ok(closedAt>=0&&backAt>closedAt,'closeLibrary() must run before history.back()');
 });
+
+test('fullscreen lyrics Back closes synchronously before history.back() and isolates Escape layers',()=>{
+ const lyricsSrc=fs.readFileSync(new URL('../static/remote-lyrics.js',import.meta.url),'utf8');
+ const remoteSrc=fs.readFileSync(new URL('../static/remote.js',import.meta.url),'utf8');
+ assert.ok(lyricsSrc.includes('let lyricsHistory=false;'));
+ const start=lyricsSrc.indexOf('export function closeLyrics(');
+ const end=lyricsSrc.indexOf('\nexport function lyricsState(',start);
+ const closeBody=lyricsSrc.slice(start,end);
+ assert.ok(closeBody.indexOf('view.hidden=true')>=0&&closeBody.indexOf('history.back()')>closeBody.indexOf('view.hidden=true'));
+ assert.ok(lyricsSrc.includes('e.stopImmediatePropagation();closeLyrics();'));
+ assert.ok(remoteSrc.includes("document.body.classList.contains('sheet-open')&&!document.querySelector('.lyric-sheet')){e.stopImmediatePropagation();closeSheet();"));
+ assert.ok(remoteSrc.includes("!document.body.classList.contains('lyrics-open')"));
+ assert.ok(remoteSrc.includes('e.stopImmediatePropagation();shut();'));
+});
