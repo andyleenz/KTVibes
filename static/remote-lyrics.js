@@ -76,15 +76,18 @@ list.addEventListener('click',e=>{
  manual=0;send({action:'seek',position:Math.max(0,at-(state.offset||0))});
 });
 
+let lyricsHistory=false;
 export function openLyrics(sender){
  send=sender;if(!view.hidden)return;
- view.hidden=false;document.body.classList.add('lyrics-open');history.pushState({lyrics:true},'');
+ view.hidden=false;document.body.classList.add('lyrics-open');
+ if(!lyricsHistory){try{history.pushState({lyrics:true},'');lyricsHistory=true;}catch{}}
  song=null;second=-1;header();load();shown=null;manual=0;cancelAnimationFrame(frame);tick();
 }
-export function closeLyrics(fromHistory){
+export function closeLyrics(fromHistory=false){
  if(view.hidden)return;
  cancelAnimationFrame(frame);frame=0;view.hidden=true;document.body.classList.remove('lyrics-open');
- if(!fromHistory&&history.state?.lyrics)history.back();
+ if(!fromHistory&&lyricsHistory){lyricsHistory=false;try{history.back();}catch{}}
+ else if(fromHistory)lyricsHistory=false;
 }
 export function lyricsState(next){
  const seeked=state&&next.seek_id!==state.seek_id;state=next;
@@ -96,6 +99,6 @@ $('lv-close').onclick=()=>closeLyrics();
 $('lv-play').onclick=()=>$('hero-play').click();
 $('lv-skip').onclick=()=>$('skip').click();
 $('lv-settings').onclick=()=>$('open-controls').click();
-addEventListener('popstate',()=>{if(!history.state?.lyrics)closeLyrics(true);});
-addEventListener('keydown',e=>{if(e.key==='Escape'&&!view.hidden&&!document.body.classList.contains('sheet-open')&&!document.querySelector('.lyric-sheet'))closeLyrics();});
+addEventListener('popstate',()=>{if(!view.hidden&&!history.state?.lyrics){lyricsHistory=false;closeLyrics(true);}});
+addEventListener('keydown',e=>{if(e.key==='Escape'&&!view.hidden&&!document.body.classList.contains('sheet-open')&&!document.querySelector('.lyric-sheet')){e.stopImmediatePropagation();closeLyrics();}});
 if(REDUCED.matches)list.classList.add('still');
