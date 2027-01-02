@@ -2,6 +2,7 @@
 @font-face{font-family:DSEG7;src:url(/static/fonts/DSEG7Classic-BoldItalic.woff2) format('woff2');font-display:block}
 body:not([data-theme=classic]) .classic-only{display:none!important}
 body[data-theme=classic] .default-only{display:none!important}
+body[data-theme=classic] #lyrics-view.editing:not([hidden]){display:flex!important}
 body[data-theme=classic] [hidden]{display:none!important}
 body[data-theme=classic]{--yellow:#ffe033;--cyan:#63dcff;--lcd:#061128;--lcd-on:#7fe9ff;--pink:#ff3ea5}
 .lcd{position:relative;display:inline-block;font-family:DSEG7,monospace;color:var(--lcd-on);text-shadow:0 0 .35em #2ab4ffaa;white-space:pre}

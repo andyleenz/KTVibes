@@ -7,6 +7,7 @@ import shutil
 from pathlib import Path
 import socket
 import math
+from typing import Literal
 import qrcode
 import qrcode.image.svg
 from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
@@ -243,6 +244,63 @@ async def choose_lyrics(video_id: str, choice: LyricChoice):
             del target["relyric"]
             target.pop("relyric_progress", None)
             await state.broadcast()
+
+class VoiceEdits(BaseModel):
+    voices: list[Literal["v1", "v2", "v3", "both"] | None]
+    voices_edited: bool = True
+
+@app.get("/api/songs/{video_id}/voices")
+async def get_voices(video_id: str, detect: bool = False):
+    """Return timed lyric lines (and their current or freshly auto-detected singer tags) for the color editor."""
+    folder, _ = song_meta(video_id)
+    if state.preparing(video_id):
+        raise HTTPException(409, "This song is still being prepared. Try again once it's ready.")
+    try:
+        timed = await asyncio.to_thread(worker.load_timed_for_edit, folder)
+        lines = timed["lines"]
+        if detect:
+            lines = await asyncio.to_thread(worker.redetect_voices, folder, lines)
+    except FileNotFoundError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    return {"id": video_id, "voices_edited": False if detect else bool(timed.get("voices_edited")), "lines": lines}
+
+@app.post("/api/songs/{video_id}/voices")
+async def save_voices(video_id: str, edits: VoiceEdits):
+    """Persist per-line singer color tags into timed.json and update the live TV/remote if loaded."""
+    folder, _ = song_meta(video_id)
+    if state.preparing(video_id):
+        raise HTTPException(409, "This song is still being prepared. Try again once it's ready.")
+    try:
+        timed = await asyncio.to_thread(worker.load_timed_for_edit, folder)
+    except FileNotFoundError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    lines = timed["lines"]
+    if len(edits.voices) != len(lines):
+        raise HTTPException(409, "Lyrics changed; reopen singer colors and try again.")
+    for line, voice in zip(lines, edits.voices):
+        if voice and line.get("text"):
+            line["voice"] = voice
+        else:
+            line.pop("voice", None)
+    await asyncio.to_thread(worker.save_timed, folder, timed["key"], bool(timed.get("aligned", True)), lines, edits.voices_edited)
+    target = state.loaded(video_id)
+    applied = "saved"
+    need_broadcast = False
+    if target and len(target.get("lyrics") or []) == len(lines):
+        for mem_line, voice in zip(target["lyrics"], edits.voices):
+            if voice and mem_line.get("text"):
+                mem_line["voice"] = voice
+            else:
+                mem_line.pop("voice", None)
+        target["lyrics_rev"] = target.get("lyrics_rev", 0) + 1
+        applied = "stage" if target is state.current else "queue"
+        need_broadcast = True
+    if any(edits.voices) and state.duet_mode == "off":
+        state.duet_mode = "auto"
+        need_broadcast = True
+    if need_broadcast:
+        await state.broadcast()
+    return {"saved": len(lines), "applied": applied, "voices_edited": edits.voices_edited}
 
 @app.delete("/api/songs/{video_id}")
 async def delete_song(video_id: str):

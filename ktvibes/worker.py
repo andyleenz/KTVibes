@@ -5,10 +5,10 @@ import logging
 import time
 from pathlib import Path
 import soundfile as sf
-from . import align, guides, songbook, stems, youtube, lyrics
+from . import align, duet, guides, songbook, stems, youtube, lyrics
 
 log = logging.getLogger(__name__)
-TIMING_VERSION = 11  # bump when alignment changes, so cached timing is rebuilt
+TIMING_VERSION = 14  # bump when alignment or duet detection changes, so cached timing is rebuilt
 GUIDES_VERSION = 1  # bump when guide output changes: cached timing keeps, and only the guides are redone
 # (Korean romanization keeps a reading it already has, so changing it needs a TIMING_VERSION bump.)
 LYRICS_RECHECK = 7 * 86400  # a song LRCLIB had no lyrics for is looked up again after this long
@@ -55,14 +55,74 @@ def add_guides(lines: list[dict]) -> list[dict]:
     """Every pronunciation guide; each writes only its own unit slots, so cached lines can be redone."""
     return lyrics.add_kana(lyrics.add_jyutping(guides.add_hangul(lyrics.add_korean_romanization(lyrics.add_pinyin(lyrics.add_romaji(lines))))))
 
-def save_timed(folder: Path, key: str, aligned: bool, lines: list[dict]):
+def save_timed(folder: Path, key: str, aligned: bool, lines: list[dict], voices_edited: bool = False, gender_pending: bool = False):
+    payload = {"key": key, "aligned": aligned, "guides": GUIDES_VERSION, "lines": lines}
+    if voices_edited:
+        payload["voices_edited"] = True
+    if gender_pending:
+        payload["gender_pending"] = True
     temporary = folder / "timed.tmp"
-    temporary.write_text(json.dumps({"key": key, "aligned": aligned, "guides": GUIDES_VERSION, "lines": lines}, ensure_ascii=False), encoding="utf-8")
+    temporary.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
     temporary.replace(folder / "timed.json")
+
+def _apply_saved_voices(target_lines: list[dict], saved_lines: list[dict]):
+    for line, saved in zip(target_lines, saved_lines):
+        voice = saved.get("voice")
+        if voice and line.get("text"):
+            line["voice"] = voice
+        else:
+            line.pop("voice", None)
+
+def load_timed_for_edit(folder: Path) -> dict:
+    """Return timed.json matching the song's current lyrics.lrc, building it first if stale or missing."""
+    lrc_path = folder / "lyrics.lrc"
+    if not lrc_path.is_file():
+        raise FileNotFoundError("This song has no synced lyrics yet")
+    raw = lrc_path.read_text(encoding="utf-8")
+    parsed = lyrics.parse_lrc(raw)
+    if not parsed:
+        raise FileNotFoundError("This song has no synced lyrics yet")
+    sha = hashlib.sha256(raw.encode()).hexdigest()
+    timed_path = folder / "timed.json"
+    if timed_path.is_file():
+        try:
+            cached = json.loads(timed_path.read_text(encoding="utf-8"))
+            if isinstance(cached, dict) and isinstance(cached.get("lines"), list) and str(cached.get("key", "")).partition(":")[2] == sha:
+                return cached
+        except (OSError, ValueError):
+            pass
+    vocals = stems.path(folder, "vocals")
+    if vocals is None:
+        raise FileNotFoundError("Vocals stem is not ready")
+    timed_lyrics(folder, raw, vocals, parsed)
+    return json.loads(timed_path.read_text(encoding="utf-8"))
+
+def redetect_voices(folder: Path, lines: list[dict]) -> list[dict]:
+    """Re-run automatic duet detection on a copy of `lines` without modifying timed.json."""
+    vocals = stems.path(folder, "vocals")
+    if vocals is None:
+        raise FileNotFoundError("Vocals stem is not ready")
+    fresh = [dict(line) for line in lines]
+    for line in fresh:
+        line.pop("voice", None)
+    lrc_path = folder / "lyrics.lrc"
+    if lrc_path.is_file():
+        parsed = lyrics.parse_lrc(lrc_path.read_text(encoding="utf-8"))
+        if hasattr(lyrics, "split_echoes"):
+            parsed = lyrics.split_echoes(parsed)
+        if len(parsed) == len(fresh) and any(p.get("voice") for p in parsed):
+            for line, src in zip(fresh, parsed):
+                if src.get("voice") and line.get("text"):
+                    line["voice"] = src["voice"]
+    samples, rate = sf.read(vocals, dtype="float32")
+    duet.detect_with_status(fresh, samples, rate, allow_pending=False)
+    return fresh
 
 def timed_lyrics(folder: Path, raw: str, samples_path: Path, lines: list[dict], progress=None) -> list[dict]:
     """Word timing and guides for these lyrics, reused from timed.json when the LRC text is unchanged."""
-    key = f"{TIMING_VERSION}:{hashlib.sha256(raw.encode()).hexdigest()}"
+    sha = hashlib.sha256(raw.encode()).hexdigest()
+    key = f"{TIMING_VERSION}:{sha}"
+    cached = None
     try:
         cached = json.loads((folder / "timed.json").read_text(encoding="utf-8"))
         # Energy-only timing (the aligner failed) is retried once per run, not on every play.
@@ -71,12 +131,29 @@ def timed_lyrics(folder: Path, raw: str, samples_path: Path, lines: list[dict], 
     except (OSError, ValueError, KeyError, AttributeError):
         lines_cached = None
     if lines_cached is not None:
+        gender_pending = bool(cached.get("gender_pending"))
+        if gender_pending and not cached.get("voices_edited") and duet.gender_enabled() and duet.gender_weights_ready():
+            try:
+                for line in lines_cached:
+                    line.pop("voice", None)
+                parsed = lyrics.parse_lrc(raw)
+                if hasattr(lyrics, "split_echoes"):
+                    parsed = lyrics.split_echoes(parsed)
+                if len(parsed) == len(lines_cached) and any(p.get("voice") for p in parsed):
+                    for line, src in zip(lines_cached, parsed):
+                        if src.get("voice") and line.get("text"):
+                            line["voice"] = src["voice"]
+                samples, rate = sf.read(samples_path, dtype="float32")
+                gender_pending = duet.detect_with_status(lines_cached, samples, rate, allow_pending=True)
+                save_timed(folder, key, cached.get("aligned", True), lines_cached, voices_edited=False, gender_pending=gender_pending)
+            except Exception:
+                log.exception("Could not upgrade duet gender colors for %s", folder.name)
         if cached.get("guides") != GUIDES_VERSION:
             # Guides are quick to redo: songs cached before a guide changed get them without aligning again.
             # Failing that (say, a read-only cache) still leaves the timing, which is the slow part.
             try:
                 add_guides(lines_cached)
-                save_timed(folder, key, cached.get("aligned", True), lines_cached)
+                save_timed(folder, key, cached.get("aligned", True), lines_cached, voices_edited=bool(cached.get("voices_edited")), gender_pending=gender_pending)
             except Exception:
                 log.exception("Could not refresh the guides for %s", folder.name)
         return lines_cached
@@ -95,8 +172,23 @@ def timed_lyrics(folder: Path, raw: str, samples_path: Path, lines: list[dict], 
         log.exception("Forced alignment unavailable for %s", folder.name)
         aligned = False
     lyrics.time_units(lines, energy)
+    voices_edited = bool(
+        isinstance(cached, dict)
+        and cached.get("voices_edited")
+        and str(cached.get("key", "")).partition(":")[2] == sha
+        and isinstance(cached.get("lines"), list)
+        and len(cached["lines"]) == len(lines)
+    )
+    gender_pending = False
+    if voices_edited:
+        _apply_saved_voices(lines, cached["lines"])
+    else:
+        try:
+            gender_pending = duet.detect_with_status(lines, samples, rate, allow_pending=True)
+        except Exception:
+            log.exception("Duet detection unavailable for %s", folder.name)
     lines = add_guides(lines)
-    save_timed(folder, key, aligned, lines)
+    save_timed(folder, key, aligned, lines, voices_edited=voices_edited, gender_pending=gender_pending)
     return lines
 
 class Removed(Exception):
@@ -108,7 +200,7 @@ videos = {}
 def warm_models():
     """Both models take seconds to load; load them while the server starts, not when the first song is queued."""
     from . import separate as separation
-    for name, load in (("separation", separation.warm), ("alignment", align.warm)):
+    for name, load in (("separation", separation.warm), ("alignment", align.warm), ("duet", duet.warm)):
         try:
             load()
         except Exception:

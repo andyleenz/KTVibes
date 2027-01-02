@@ -432,8 +432,36 @@ body:not([data-theme=classic]) #cheers .react{background:#232a1e}
 .lv-lines p{margin:0 0 22px;color:#ffffff4d;cursor:pointer;transition:color .4s}  /* colour only: a size change would rewrap lines mid-song */
 .lv-lines p.past{color:#ffffff40}.lv-lines p.next{color:#ffffff73}.lv-lines p.now{color:#ffffff59}
 .lv-lines p:not(.now) .w{color:inherit}
-.lv-lines p.now .w.sung{color:var(--lime)}  /* lime like the TV's wipe */
-.lv-lines p.now .w.cur{background:linear-gradient(90deg,var(--lime) var(--f,0%),#ffffff59 var(--f,0%));-webkit-background-clip:text;background-clip:text;color:transparent}
+.lv-lines p.now .w.sung{color:var(--wipe,var(--lime))}  /* lime like the TV's wipe */
+.lv-lines p.now .w.cur{background:linear-gradient(90deg,var(--wipe,var(--lime)) var(--f,0%),var(--unsung,#ffffff59) var(--f,0%));-webkit-background-clip:text;background-clip:text;color:transparent}
+#lyrics-view[data-duet=auto] .lv-lines p[data-voice=v1]{--wipe:#4dc9ff;--unsung:#4dc9ff73}
+#lyrics-view[data-duet=auto] .lv-lines p[data-voice=v2]{--wipe:#ff75b5;--unsung:#ff75b573}
+#lyrics-view[data-duet=auto] .lv-lines p[data-voice=v3]{--wipe:#ffbe4d;--unsung:#ffbe4d73}
+#lyrics-view[data-duet=auto] .lv-lines p[data-voice=both]{--wipe:#5ef29b;--unsung:#5ef29b73}
+#lyrics-view[data-duet=auto]:not(.editing) .lv-lines p[data-voice]:not(.past){color:var(--unsung)}
+#lyrics-view.editing #lv-more,#lyrics-view.editing .lv-foot{display:none}
+#lyrics-view.editing .lv-lines p{padding-left:14px;border-left:4px solid #ffffff24;border-radius:3px;color:#ffffffbf;user-select:none}
+#lyrics-view.editing .lv-lines p[data-voice=v1]{color:#4dc9ff;border-left-color:#4dc9ff}
+#lyrics-view.editing .lv-lines p[data-voice=v2]{color:#ff75b5;border-left-color:#ff75b5}
+#lyrics-view.editing .lv-lines p[data-voice=v3]{color:#ffbe4d;border-left-color:#ffbe4d}
+#lyrics-view.editing .lv-lines p[data-voice=both]{color:#5ef29b;border-left-color:#5ef29b}
+#lyrics-view.editing .lv-lines p.empty{opacity:.3;border-left-color:transparent;pointer-events:none}
+#lyrics-view.editing .lv-lines p .w,#lyrics-view.editing .lv-lines p .w.sung,#lyrics-view.editing .lv-lines p .w.cur{color:inherit;background:none}
+.lv-edit{display:grid;gap:12px;padding:16px 20px calc(18px + env(safe-area-inset-bottom));background:#1d2220;border-radius:28px 28px 0 0}
+.lv-edit[hidden]{display:none}
+.lv-edit-hint{display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:12px;color:var(--muted)}
+.lv-edit-hint i{font-style:normal;font-weight:700;padding:3px 9px;border-radius:999px;background:#ffffff12;color:#ffffffcc}
+.lv-edit-hint i.v1{color:#4dc9ff;background:#4dc9ff1f}
+.lv-edit-hint i.v2{color:#ff75b5;background:#ff75b51f}
+.lv-edit-hint i.v3{color:#ffbe4d;background:#ffbe4d1f}
+.lv-edit-hint i.both{color:#5ef29b;background:#5ef29b1f}
+.lv-edit-tools{display:flex;flex-wrap:wrap;gap:8px}
+.lv-edit-tools button{flex:1 0 auto;height:40px;padding:0 12px;border-radius:20px;background:#2a302c;color:var(--ink);font:600 13px/1 inherit;white-space:nowrap;transition:transform .2s,background .2s}
+.lv-edit-tools button:active{transform:scale(.95)}.lv-edit-tools button:disabled{opacity:.5}
+.lv-edit-actions{display:flex;gap:10px}
+.lv-btn{flex:1;height:48px;border-radius:24px;background:#2a302c;color:var(--ink);font:700 16px/1 inherit;transition:border-radius .3s var(--spring),transform .2s}
+.lv-btn.save{background:var(--lime);color:#111313}
+.lv-btn:active{transform:scale(.96)}.lv-btn:disabled{opacity:.5}
 .lv-lines .lv-none{display:grid;justify-items:center;gap:16px;margin-top:20vh;cursor:auto}.lv-none p{margin:0;font-size:20px;color:var(--muted);cursor:auto}
 .lv-find{height:48px;padding:0 24px;border-radius:24px;background:#323a2b;color:var(--lime);font:700 16px/1 inherit;transition:border-radius .4s var(--spring),transform .4s var(--spring)}.lv-find:active{border-radius:14px;transform:scale(.94)}
 .lv-foot{padding:16px 20px calc(18px + env(safe-area-inset-bottom));background:#1d2220;border-radius:28px 28px 0 0}
@@ -449,7 +477,7 @@ body:not([data-theme=classic]) #cheers .react{background:#232a1e}
  .lv-top{padding-inline:var(--lv-pad);padding-top:calc(24px + env(safe-area-inset-top))}
  .lv-lines{padding-inline:var(--lv-pad);font-size:clamp(32px,4.4vw,42px)}
  .lv-lines p{margin-bottom:26px}
- .lv-foot{padding-inline:var(--lv-pad)}
+ .lv-foot,.lv-edit{padding-inline:var(--lv-pad)}
 }
 @media(min-width:1000px){body.sheet-inline .lyrics-view{right:var(--side)}}
 /* First visit: one line under the search bar, pointing up at it, and no dock until there's something to play. */

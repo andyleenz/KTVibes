@@ -1,6 +1,6 @@
 import {classicRemote,toastParts,emptyNote,secondsLeft} from './classic-remote.js';
 import {$,el,connect,api,clock,throttle,prepLabel,prepStatus,syncPosition,livePosition,syncRanges,REDUCED,thumbnail} from './shared.js';
-import {openLyrics,lyricsState} from './remote-lyrics.js';
+import {openLyrics,lyricsState,editVoices} from './remote-lyrics.js';
 const isClassic=()=>document.body.dataset.theme==='classic';
 let state,classicUi,libraryLoaded=false;
 const SPRING='cubic-bezier(.38,1.21,.22,1)';
@@ -297,7 +297,7 @@ function queueRow(item,index,justReady){
  row.addEventListener('click',e=>{if(isClassic()||e.target.closest('button')||row.dataset.dragged){delete row.dataset.dragged;return;}haptic(6);queueMenu(item.key);});
  return row;
 }
-const MENU_ICONS={sync:'<circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2.5M9 2h6"/>',next:'<path d="M4 4.5v6l5-3zM13 7.5h7M4 14h16M4 19h16"/>',end:'<path d="M12 4v13M6 11l6 6 6-6M5 20h14"/>',lyrics:'<path d="M4 6h16M4 10h16M4 14h10M4 18h7"/>',remove:'<path d="M5 7h14M9 7V4.5h6V7M7 7l1 13h8l1-13"/>'};
+const MENU_ICONS={sync:'<circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2.5M9 2h6"/>',next:'<path d="M4 4.5v6l5-3zM13 7.5h7M4 14h16M4 19h16"/>',end:'<path d="M12 4v13M6 11l6 6 6-6M5 20h14"/>',lyrics:'<path d="M4 6h16M4 10h16M4 14h10M4 18h7"/>',voices:'<circle cx="9" cy="9" r="3"/><circle cx="16.5" cy="10" r="2.5"/><path d="M3.5 19a5.5 5.5 0 0 1 11 0M14 19a4.5 4.5 0 0 1 6.5-3.8"/>',remove:'<path d="M5 7h14M9 7V4.5h6V7M7 7l1 13h8l1-13"/>'};
 // A queued song's menu, in a bottom sheet: play it next, send it to the end, fix its lyrics or take it out.
 function queueMenu(key){
  const index=state.upcoming.findIndex(i=>i.key===key),item=state.upcoming[index];if(!item)return;
@@ -307,6 +307,7 @@ function queueMenu(key){
  action('next','Play next',()=>{const i=at();if(i>0)move(i,0);},{off:index===0});
  action('end','Move to the end',()=>{const i=at();if(i>=0)move(i,state.upcoming.length-1);},{off:index===last});
  action('lyrics','Wrong lyrics or language',()=>pickLyrics(item));
+ action('voices','Edit singer colors',()=>editVoices(item,send,toast),{off:item.status!=='ready'});
  action('remove','Remove from queue',()=>{send({action:'remove',key});toast(`Removed ${item.title}`,{label:'Undo',run:()=>send({action:'undo'})});});
 }
 // A bottom-sheet menu for one song: its art, title and artist, then actions. Returns action(icon,label,run,{off,dim}).
@@ -320,6 +321,7 @@ function menuSheet(song){
 function lyricsMenu(){
  const song=state.current;if(!song)return;const action=menuSheet(song);
  action('lyrics','Wrong lyrics or language',()=>pickLyrics(song));
+ action('voices','Edit singer colors',()=>editVoices(song,send,toast));
  action('sync','Lyrics out of sync',()=>{document.querySelector('.tabs2 [data-pane=lyrics]').click();openSheet();});
 }
 $('lv-more').onclick=lyricsMenu;
@@ -434,6 +436,7 @@ function songSheet(song,queue){
  // Only a prepared song has lyrics to swap and a download to delete.
  if(song.prepared||song.cached){
   action('lyrics','Wrong lyrics or language',()=>pickLyrics(song));
+  action('voices','Edit singer colors',()=>editVoices(song,send,toast));
   action('remove','Delete download',async()=>{
    try{await api(`/api/songs/${song.id}`,{method:'DELETE'});toast(`Deleted ${song.title}`);library=library.filter(s=>s.id!==song.id);libraryRows.get(song.id)?.remove();libraryRows.delete(song.id);refreshSongs();}
    catch(error){toast(error.message,undefined,'err');}

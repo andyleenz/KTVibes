@@ -56,7 +56,7 @@ function remember(s){try{localStorage.setItem(SETTINGS,JSON.stringify(Object.fro
 function restore(s){const mine=saved();for(const action of SETTING_KEYS){const value=mine[action];if(value!==undefined&&value!==s[action])send({action,value});}}
 api('/api/config').then(c=>$('sticker-url').textContent=c.remote_url).catch(e=>error(e.message));
 function render(next){
- state=next;if(restoring){if(!state.standby){restoring=false;restore(state);}}else remember(state);if(state.guide!==guide){if(guide!==undefined)showGuideBadge(state.guide);guide=state.guide;document.body.dataset.guide=guide;}showChanges(state);showLyricChange(state);showQueueChange(state);document.body.style.setProperty('--lyric-scale',state.lyric_scale??1.5);document.body.dataset.video=state.video_mode||'show';document.body.dataset.lyrics=state.lyric_mode||'two';document.body.dataset.theme=state.theme||'default';showClassicBar(state);showSpecs(state);roomClock();serverSkew=state.server_time-Date.now()/1000;$('vocal').value=state.vocal;if(document.activeElement!==$('tv-music'))$('tv-music').value=state.music??1;$('tv-play').classList.toggle('paused',!state.playing);$('tv-play').setAttribute('aria-label',state.playing?'Pause':'Play');$('tv-guide').textContent=GUIDE_BADGES[state.guide]?.[0]??'Aa';$('tv-guide').hidden=(state.guides||[]).length<2;syncRanges();applyGain();
+ state=next;if(restoring){if(!state.standby){restoring=false;restore(state);}}else remember(state);if(state.guide!==guide){if(guide!==undefined)showGuideBadge(state.guide);guide=state.guide;document.body.dataset.guide=guide;}showChanges(state);showLyricChange(state);showQueueChange(state);document.body.style.setProperty('--lyric-scale',state.lyric_scale??1.5);document.body.dataset.video=state.video_mode||'show';document.body.dataset.lyrics=state.lyric_mode||'two';document.body.dataset.duet=state.duet_mode||'auto';document.body.dataset.theme=state.theme||'default';showClassicBar(state);showSpecs(state);roomClock();serverSkew=state.server_time-Date.now()/1000;$('vocal').value=state.vocal;if(document.activeElement!==$('tv-music'))$('tv-music').value=state.music??1;$('tv-play').classList.toggle('paused',!state.playing);$('tv-play').setAttribute('aria-label',state.playing?'Pause':'Play');$('tv-guide').textContent=GUIDE_BADGES[state.guide]?.[0]??'Aa';$('tv-guide').hidden=(state.guides||[]).length<2;syncRanges();applyGain();
  const queued=state.upcoming.filter(i=>i.status!=='error');
  // The Queue card lists failed songs too, so a song that won't play doesn't just vanish: title over artist, the artist line carrying its status.
  // On an empty stage the song being prepared is the headline, so the card lists the songs "Up next" after it.
@@ -107,7 +107,7 @@ function render(next){
  if(!state.playing){music.pause();voice.pause();video.pause();}
 }
 // Lyrics for the song on stage; a remote can swap in another version mid-song (lyrics_rev).
-let lyricsRev=0,songLyrics=[],splitDone=false,slots=[],wipes=[],counting=null,still=false;  // counting: the line showing count-in dots; still: place the next lines without animating (after a resize)
+let lyricsRev=0,songLyrics=[],splitDone=false,slots=[],wipes=[],counting=null,readyLine=null,still=false;  // counting: the line showing count-in dots; still: place the next lines without animating (after a resize)
 const showVideo=()=>!!state?.current?.video&&state.video_mode!=='hide';
 // Place the lyrics from scratch (new song or lyrics, layout, size, guide or window change).
 function relayout(){shownPair='';lyricsPositioned=false;splitDone=false;if(lyrics!==songLyrics){activeLine=-1;placeLyrics(songLyrics);}}
@@ -265,11 +265,11 @@ function dial(digits){
 }
 function reserved(){$('cb-dial').hidden=true;showAttractDial('');}
 function placeLyrics(list){
- lyrics=list;firstLine=lyrics.findIndex(line=>line.text);$('lyrics').replaceChildren();
+ lyrics=list;firstLine=lyrics.findIndex(line=>line.text);counting=null;readyLine=null;$('lyrics').replaceChildren();
  slots=[];wipes=[];let slot=0;lyrics.forEach((line,i)=>{if(breakAfter(i-1))slot=0;slots[i]=slot;slot^=1;});
  const readings=(latin,hangul,jyutping,kana)=>{const rt=el('rt');rt.append(el('span',latin||'','latin'),el('span',jyutping||'','jyutping'),el('span',hangul||'','hangul'),el('span',kana||'','kana'));return rt;};
  lyrics.forEach((line,i)=>{
-  const p=el('p',line.units?undefined:line.text||'♪','lyric'),units=line.units||[],rts=[];p.dir='auto';p.dataset.slot=slots[i];
+  const p=el('p',line.units?undefined:line.text||'♪','lyric'),units=line.units||[],rts=[];p.dir='auto';p.dataset.slot=slots[i];if(line.voice)p.dataset.voice=line.voice;
   for(let n=0;n<units.length;n++){
    const [text,from,,latin,hangul,jyutping,kana,group]=units[n];
    // A kanji word's kana (unit[7] names its group) is one ruby over all its units, and wipes over the whole word.
@@ -408,6 +408,12 @@ function frame(now){
    if(counting&&counting!==dotted)counting.dataset.dots='';
    if(dotted&&dotted.dataset.dots!==dots)dotted.dataset.dots=dots;
    counting=dotted;
+   const nextIdx=index<0?firstLine:index+1,nextFirst=lines[nextIdx]?.units?.[0]?.[1]??startOf(nextIdx);
+   const prevBusy=index>=0&&!breakAfter(index)&&lines[nextIdx]?.over==null&&time<endOf(index)-0.6;
+   const nextReady=!waiting&&nextIdx>=0&&nextIdx<lines.length&&!prevBusy&&nextFirst-time<=1.5&&time<startOf(nextIdx)?$('lyrics').children[nextIdx]:null;
+   if(readyLine&&readyLine!==nextReady)readyLine.classList.remove('ready');
+   if(nextReady&&!nextReady.classList.contains('ready'))nextReady.classList.add('ready');
+   readyLine=nextReady;
    // KTV wipe: each character/word fills left to right over its sung interval.
    for(const n of echoing?[leadLine,index]:[index]){
     const units=lines[n]?.units,wipe=wipes[n],fill=(from,to)=>Math.max(0,Math.min(1,(time-from)/Math.max(.05,to-from)));
@@ -440,6 +446,7 @@ const pct=v=>`${Math.round(v*100)}%`,signed=(v,digits=0)=>`${v>0?'+':v<0?'−':'
  lyric_scale:v=>['Aa','Lyric size',pct(v),[0,(v-0.6)/1.9]],
  video_mode:v=>['▣','Video',{show:'Shown',blur:'Blurred',hide:'Hidden'}[v]],
  video_download:v=>['⇣','Video downloads',{on:'On',off:'Off'}[v]],
+ duet_mode:v=>['◐','Duet colors',{auto:'Auto',off:'Off'}[v]],
  lyric_mode:v=>['≡','Lyrics',{scroll:'Scrolling',two:'Two lines',off:'Hidden'}[v]]};
 let shown=null;
 function showChanges(s){
@@ -479,7 +486,7 @@ function showQueueChange(s){
  }
 }
 // Classic names each notice the way the machine does.
-const KO_NAMES={Music:'반주',Vocals:'음성',Speed:'템포',Key:'키','Lyric timing':'싱크','Lyric size':'가사 크기',Video:'영상','Video downloads':'영상 다운로드',Lyrics:'가사',Pronunciation:'가이드',Queued:'예약',Removed:'취소','Couldn’t prepare':'오류','Ready to sing':'준비 완료'};
+const KO_NAMES={Music:'반주',Vocals:'음성',Speed:'템포',Key:'키','Lyric timing':'싱크','Lyric size':'가사 크기',Video:'영상','Video downloads':'영상 다운로드','Duet colors':'듀엣 색상',Lyrics:'가사',Pronunciation:'가이드',Queued:'예약',Removed:'취소','Couldn’t prepare':'오류','Ready to sing':'준비 완료'};
 // Springs in, pulses the icon on each further change while visible, then shrinks away.
 function showBadge(icon,name,value,range,hold=1600){
  const osd=$('guide-badge'),meter=$('osd-meter'),visible=!osd.hidden&&!osd.classList.contains('out');

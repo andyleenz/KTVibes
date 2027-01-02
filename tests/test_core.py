@@ -159,6 +159,24 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
             await state.control({'action': 'lyric_mode', 'value': 'sideways'})
         self.assertEqual(state.snapshot()['lyric_mode'], 'two')
 
+    async def test_duet_mode_setting_persists(self):
+        state = State()
+        self.assertEqual(state.duet_mode, 'auto')
+        await state.control({'action': 'duet_mode', 'value': 'off'})
+        self.assertEqual(state.snapshot()['duet_mode'], 'off')
+        await state.control({'action': 'duet_mode', 'value': 'cycle'})
+        self.assertEqual(state.duet_mode, 'auto')
+        with self.assertRaises(ValueError):
+            await state.control({'action': 'duet_mode', 'value': 'rainbow'})
+        await state.control({'action': 'duet_mode', 'value': 'off'})
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'queue.json'
+            state.path = path
+            state.save()
+            restored = State()
+            restored.restore(path)
+            self.assertEqual(restored.duet_mode, 'off')
+
     async def test_duplicates_rejected_until_song_leaves_stage(self):
         state = State()
         a = await state.add('abcdefghijk', 'A', 'First')
@@ -1245,3 +1263,263 @@ class MusicEndTest(unittest.TestCase):
             self.stem(folder, 5, 4)
             (Path(folder) / "vocals.opus").write_bytes(b"not audio")
             self.assertIsNone(stems.song_end(Path(folder)))
+
+
+class DuetDetectionTests(unittest.TestCase):
+    def _unit(self, text, start, end):
+        return {"t": start, "text": text, "units": [[text, start, end]]}
+
+    def test_lrc_voice_tags_normalize_or_strip_solo(self):
+        from unittest.mock import patch
+        from ktvibes import duet
+        lines = [
+            {**self._unit("Hello", 0.0, 2.0), "voice": "v1"},
+            {**self._unit("World", 2.0, 4.0), "voice": "v2"},
+            {**self._unit("Third", 4.0, 6.0), "voice": "v3"},
+            {**self._unit("Together", 6.0, 8.0), "voice": "both"},
+        ]
+        with patch.object(duet, "_load", side_effect=AssertionError("should not load model")):
+            duet.detect(lines, __import__("numpy").zeros(16000, dtype="float32"), 16000)
+        self.assertEqual([line["voice"] for line in lines], ["v1", "v2", "v3", "both"])
+
+        solo = [{**self._unit(f"L{i}", i * 2.0, i * 2.0 + 1.5), "voice": "v1"} for i in range(4)]
+        with patch.object(duet, "_load", side_effect=AssertionError("should not load model")):
+            duet.detect(solo, __import__("numpy").zeros(16000, dtype="float32"), 16000)
+        self.assertTrue(all("voice" not in line for line in solo))
+
+    def test_assign_voices_separates_duet_smooths_outlier_and_marks_both(self):
+        import numpy as np
+        from ktvibes import duet
+        e_first = np.zeros(16, dtype=np.float32); e_first[0] = 1.0
+        e_second = np.zeros(16, dtype=np.float32); e_second[1] = 1.0
+        def mix(a, b):
+            v = a * e_first + b * e_second
+            return v / np.linalg.norm(v)
+
+        lines = [self._unit(f"L{i}", i * 2.5, i * 2.5 + 2.0) for i in range(13)]
+        # First singer enters higher-pitched (e.g. young boy in A Million Dreams) and must still be v1 (Blue).
+        # Index 1: low-margin outlier smoothed to v1; index 5: balanced midpoint ("both");
+        # index 10: louder lead+harmony cue ("both"); index 11: wide stereo overlap ("both");
+        # index 12: short unvoiced line inheriting nearest singer (index 11).
+        features = [
+            {"index": 0, "t0": 0.0, "t1": 2.0, "dur": 2.0, "f0": 380.0, "rms_db": -20.0, "side_mid": 0.015, "over": False, "embed": mix(1.0, 0.0)},
+            {"index": 1, "t0": 2.5, "t1": 4.5, "dur": 2.0, "f0": 360.0, "rms_db": -20.0, "side_mid": 0.015, "over": False, "embed": mix(0.64, 0.77)},
+            {"index": 2, "t0": 5.0, "t1": 7.0, "dur": 2.0, "f0": 390.0, "rms_db": -20.0, "side_mid": 0.015, "over": False, "embed": mix(0.99, 0.05)},
+            {"index": 3, "t0": 7.5, "t1": 9.5, "dur": 2.0, "f0": 370.0, "rms_db": -20.0, "side_mid": 0.015, "over": False, "embed": mix(0.98, 0.05)},
+            {"index": 4, "t0": 10.0, "t1": 12.0, "dur": 2.0, "f0": 395.0, "rms_db": -20.0, "side_mid": 0.015, "over": False, "embed": mix(0.99, 0.02)},
+            {"index": 5, "t0": 12.5, "t1": 14.5, "dur": 2.0, "f0": 260.0, "rms_db": -20.0, "side_mid": 0.015, "over": False, "embed": mix(0.71, 0.71)},
+            {"index": 6, "t0": 15.0, "t1": 17.0, "dur": 2.0, "f0": 180.0, "rms_db": -20.0, "side_mid": 0.015, "over": False, "embed": mix(0.0, 1.0)},
+            {"index": 7, "t0": 17.5, "t1": 19.5, "dur": 2.0, "f0": 190.0, "rms_db": -20.0, "side_mid": 0.015, "over": False, "embed": mix(0.05, 0.99)},
+            {"index": 8, "t0": 20.0, "t1": 22.0, "dur": 2.0, "f0": 185.0, "rms_db": -20.0, "side_mid": 0.015, "over": False, "embed": mix(0.05, 0.98)},
+            {"index": 9, "t0": 22.5, "t1": 24.5, "dur": 2.0, "f0": 195.0, "rms_db": -20.0, "side_mid": 0.015, "over": False, "embed": mix(0.02, 0.99)},
+            {"index": 10, "t0": 25.0, "t1": 27.0, "dur": 2.0, "f0": 200.0, "rms_db": -16.0, "side_mid": 0.032, "over": False, "embed": mix(0.32, 0.95)},
+            {"index": 11, "t0": 27.5, "t1": 29.5, "dur": 2.0, "f0": 210.0, "rms_db": -19.0, "side_mid": 0.280, "over": False, "embed": mix(0.05, 0.99)},
+        ]
+        duet._assign_voices(lines, features)
+        self.assertEqual(
+            [line.get("voice") for line in lines],
+            ["v1", "v1", "v1", "v1", "v1", "both", "v2", "v2", "v2", "v2", "both", "both", "both"],
+        )
+
+    def test_assign_voices_leaves_solo_song_untagged(self):
+        import numpy as np
+        from ktvibes import duet
+        rng = np.random.default_rng(0)
+        base = np.zeros(16, dtype=np.float32); base[0] = 1.0
+        lines = [self._unit(f"L{i}", i * 2.5, i * 2.5 + 2.0) for i in range(8)]
+        features = []
+        for i in range(8):
+            v = base + rng.normal(0, 0.08, size=16).astype(np.float32)
+            v /= np.linalg.norm(v)
+            features.append({"index": i, "t0": i * 2.5, "t1": i * 2.5 + 2.0, "dur": 2.0, "f0": 220.0 + i * 5, "rms_db": -20.0, "over": False, "embed": v})
+        duet._assign_voices(lines, features)
+        self.assertTrue(all("voice" not in line for line in lines))
+
+    def test_env_flag_disables_detection(self):
+        import numpy as np
+        from unittest.mock import patch
+        from ktvibes import duet
+        lines = [self._unit("Hello", 0.0, 2.0)]
+        with patch.dict("os.environ", {"KTVIBES_DUET": "off"}), patch.object(duet, "_load", side_effect=AssertionError("should not load model")):
+            duet.detect(lines, np.zeros(16000, dtype=np.float32), 16000)
+        self.assertNotIn("voice", lines[0])
+
+    def test_timed_lyrics_preserves_custom_voices_across_timing_version_bump(self):
+        import hashlib
+        import json
+        import numpy as np
+        from unittest.mock import patch
+        from ktvibes import worker
+
+        raw = "[00:01.00] First\n[00:03.00] Second\n"
+        sha = hashlib.sha256(raw.encode()).hexdigest()
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            old_lines = [
+                {"t": 1.0, "text": "First", "units": [["First", 1.0, 2.0]], "voice": "v2"},
+                {"t": 3.0, "text": "Second", "units": [["Second", 3.0, 4.0]]},
+            ]
+            worker.save_timed(folder, f"{worker.TIMING_VERSION - 1}:{sha}", True, old_lines, voices_edited=True)
+            fresh_lines = [{"t": 1.0, "text": "First"}, {"t": 3.0, "text": "Second"}]
+
+            with patch.object(worker.sf, "read", return_value=(np.zeros(80000, dtype=np.float32), 16000)), \
+                 patch.object(worker.align, "align"), \
+                 patch.object(worker.duet, "detect_with_status", side_effect=AssertionError("should preserve edited voices")):
+                out = worker.timed_lyrics(folder, raw, folder / "vocals.opus", fresh_lines)
+
+            self.assertEqual([ln.get("voice") for ln in out], ["v2", None])
+            persisted = json.loads((folder / "timed.json").read_text(encoding="utf-8"))
+            self.assertTrue(persisted["voices_edited"])
+
+            # Different LRC text must not reuse previous custom voices.
+            other_raw = "[00:01.00] Different\n[00:03.00] Words\n"
+            other_lines = [{"t": 1.0, "text": "Different"}, {"t": 3.0, "text": "Words"}]
+            with patch.object(worker.sf, "read", return_value=(np.zeros(80000, dtype=np.float32), 16000)), \
+                 patch.object(worker.align, "align"), \
+                 patch.object(worker.duet, "detect_with_status", return_value=False) as detect_mock:
+                worker.timed_lyrics(folder, other_raw, folder / "vocals.opus", other_lines)
+            detect_mock.assert_called_once()
+            persisted_other = json.loads((folder / "timed.json").read_text(encoding="utf-8"))
+            self.assertNotIn("voices_edited", persisted_other)
+
+    def test_classify_gender_and_palette_mapping(self):
+        from ktvibes import duet
+        # Mixed male + female (regardless of entry order, male is v1 Blue, female is v2 Pink).
+        self.assertEqual(duet._classify_cluster_gender([[0.01, 0.99, 0.0], [0.02, 0.98, 0.0]]), "male")
+        self.assertEqual(duet._classify_cluster_gender([[0.95, 0.04, 0.01], [0.92, 0.07, 0.01]]), "female")
+        self.assertEqual(duet._map_clusters_to_voices(["male", "female"]), {0: "v1", 1: "v2"})
+        self.assertEqual(duet._map_clusters_to_voices(["female", "male"]), {0: "v2", 1: "v1"})
+        # K=3 A Million Dreams: child + female + male -> child & male Blue (v1), female Pink (v2).
+        self.assertEqual(duet._classify_cluster_gender([[0.45, 0.25, 0.30], [0.30, 0.40, 0.30], [0.60, 0.35, 0.05]]), "child")
+        self.assertEqual(duet._map_clusters_to_voices(["child", "female", "male"]), {0: "v1", 1: "v2", 2: "v1"})
+        # High-tenor male (e.g. Chester in In The End: p75_male >= 0.35 or max_male >= 0.45) -> still male -> Blue + Amber.
+        chester = [[0.75, 0.25, 0.0], [0.75, 0.25, 0.0], [0.55, 0.45, 0.0], [0.60, 0.40, 0.0]]
+        self.assertEqual(duet._classify_cluster_gender(chester), "male")
+        chester_6 = [[0.66, 0.34, 0.0], [0.78, 0.22, 0.0], [0.46, 0.54, 0.0], [0.89, 0.11, 0.0], [0.92, 0.08, 0.0], [0.83, 0.17, 0.0]]
+        self.assertEqual(duet._classify_cluster_gender(chester_6), "male")
+        self.assertEqual(duet._map_clusters_to_voices(["male", "male"]), {0: "v1", 1: "v3"})
+        # Same-gender female -> Pink + Amber.
+        self.assertEqual(duet._map_clusters_to_voices(["female", "female"]), {0: "v2", 1: "v3"})
+
+    def test_ac_periodicity_separates_pure_solo_from_harmony_both(self):
+        import numpy as np
+        from ktvibes import duet
+        e0 = np.zeros(16, dtype=np.float32); e0[0] = 1.0
+        e1 = np.zeros(16, dtype=np.float32); e1[1] = 1.0
+        def mix(a, b):
+            v = a * e0 + b * e1
+            return v / np.linalg.norm(v)
+        lines = [self._unit(f"L{i}", i * 2.5, i * 2.5 + 2.0) for i in range(8)]
+        features = [
+            # Pure solo v1 baseline (ac_pk ~0.92)
+            {"index": 0, "t0": 0.0, "t1": 2.0, "dur": 2.0, "f0": 220.0, "rms_db": -20.0, "side_mid": 0.01, "ac_pk": 0.92, "over": False, "embed": mix(1.0, 0.0)},
+            {"index": 1, "t0": 2.5, "t1": 4.5, "dur": 2.0, "f0": 220.0, "rms_db": -20.0, "side_mid": 0.01, "ac_pk": 0.93, "over": False, "embed": mix(0.99, 0.05)},
+            # Borderline midpoint timbre, BUT very clean monophonic solo pitch (ac_pk=0.94) -> stays v1 (no false Green!).
+            {"index": 2, "t0": 5.0, "t1": 7.0, "dur": 2.0, "f0": 260.0, "rms_db": -20.0, "side_mid": 0.01, "ac_pk": 0.94, "over": False, "embed": mix(0.73, 0.69)},
+            # Harmony overlap: clearly v1-led, moderate s_other (0.28), sharp ac_pk drop (0.92 -> 0.66) -> "both" Green!
+            {"index": 3, "t0": 7.5, "t1": 9.5, "dur": 2.0, "f0": 240.0, "rms_db": -20.0, "side_mid": 0.01, "ac_pk": 0.66, "over": False, "embed": mix(0.96, 0.28)},
+            # Second singer (v3 Amber) solo lines
+            {"index": 4, "t0": 10.0, "t1": 12.0, "dur": 2.0, "f0": 320.0, "rms_db": -20.0, "side_mid": 0.01, "ac_pk": 0.88, "over": False, "embed": mix(0.0, 1.0)},
+            {"index": 5, "t0": 12.5, "t1": 14.5, "dur": 2.0, "f0": 320.0, "rms_db": -20.0, "side_mid": 0.01, "ac_pk": 0.89, "over": False, "embed": mix(0.04, 0.99)},
+            {"index": 6, "t0": 15.0, "t1": 17.0, "dur": 2.0, "f0": 320.0, "rms_db": -20.0, "side_mid": 0.01, "ac_pk": 0.87, "over": False, "embed": mix(0.03, 0.99)},
+            {"index": 7, "t0": 17.5, "t1": 19.5, "dur": 2.0, "f0": 320.0, "rms_db": -20.0, "side_mid": 0.01, "ac_pk": 0.88, "over": False, "embed": mix(0.02, 0.99)},
+        ]
+        E_fit = np.stack([f["embed"] for f in features], axis=0)
+        labels = np.array([0, 0, 0, 0, 1, 1, 1, 1])
+        centers = np.stack([e0, e1], axis=0)
+        duet._apply_cluster_map(lines, features, features, labels, centers, {0: "v1", 1: "v3"})
+        self.assertEqual([ln.get("voice") for ln in lines], ["v1", "v1", "v1", "both", "v3", "v3", "v3", "v3"])
+
+    def test_gender_disabled_or_downloading_does_not_block(self):
+        import numpy as np
+        from unittest.mock import patch
+        from ktvibes import duet
+        e0 = np.zeros(16, dtype=np.float32); e0[0] = 1.0
+        e1 = np.zeros(16, dtype=np.float32); e1[1] = 1.0
+        lines = [self._unit(f"L{i}", i * 2.5, i * 2.5 + 2.0) for i in range(8)]
+        features = [
+            {"index": i, "t0": i * 2.5, "t1": i * 2.5 + 2.0, "dur": 2.0, "f0": 200.0, "rms_db": -20.0, "side_mid": 0.01, "over": False, "embed": e0 if i < 4 else e1}
+            for i in range(8)
+        ]
+        wav = np.zeros(16000 * 22, dtype=np.float32)
+
+        # KTVIBES_DUET_GENDER=off -> neutral Blue + Amber without downloading or loading the gender model.
+        with patch.dict("os.environ", {"KTVIBES_DUET_GENDER": "off"}), \
+             patch.object(duet, "start_gender_download", side_effect=AssertionError("should not download")), \
+             patch.object(duet, "_load_gender", side_effect=AssertionError("should not load")):
+            _, pending = duet._assign_voices_with_gender(lines, features, wav, allow_pending=True)
+        self.assertFalse(pending)
+        self.assertEqual([ln.get("voice") for ln in lines], ["v1"] * 4 + ["v3"] * 4)
+
+        # Weights missing while allow_pending=True -> kick off background download & leave untagged so song plays now.
+        for ln in lines:
+            ln.pop("voice", None)
+        with patch.dict("os.environ", {"KTVIBES_DUET_GENDER": "on"}), \
+             patch.object(duet, "gender_weights_ready", return_value=False), \
+             patch.object(duet, "start_gender_download") as dl:
+            _, pending = duet._assign_voices_with_gender(lines, features, wav, allow_pending=True)
+        dl.assert_called_once()
+        self.assertTrue(pending)
+        self.assertTrue(all("voice" not in ln for ln in lines))
+
+    def test_timed_lyrics_upgrades_gender_pending_without_realigning(self):
+        import hashlib
+        import json
+        import numpy as np
+        from unittest.mock import patch
+        from ktvibes import worker
+
+        raw = "[00:01.00] First\n[00:03.00] Second\n"
+        sha = hashlib.sha256(raw.encode()).hexdigest()
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            cached_lines = [
+                {"t": 1.0, "text": "First", "units": [["First", 1.0, 2.0]]},
+                {"t": 3.0, "text": "Second", "units": [["Second", 3.0, 4.0]]},
+            ]
+            worker.save_timed(folder, f"{worker.TIMING_VERSION}:{sha}", True, cached_lines, gender_pending=True)
+
+            def fake_detect(lines, samples, rate, allow_pending=True):
+                lines[0]["voice"] = "v1"
+                lines[1]["voice"] = "both"
+                return False
+
+            with patch.object(worker.duet, "gender_enabled", return_value=True), \
+                 patch.object(worker.duet, "gender_weights_ready", return_value=True), \
+                 patch.object(worker.sf, "read", return_value=(np.zeros(80000, dtype=np.float32), 16000)), \
+                 patch.object(worker.align, "align", side_effect=AssertionError("must not re-align")), \
+                 patch.object(worker.duet, "detect_with_status", side_effect=fake_detect):
+                out = worker.timed_lyrics(folder, raw, folder / "vocals.opus", [{"t": 1.0, "text": "First"}, {"t": 3.0, "text": "Second"}])
+
+            self.assertEqual([ln.get("voice") for ln in out], ["v1", "both"])
+            persisted = json.loads((folder / "timed.json").read_text(encoding="utf-8"))
+            self.assertNotIn("gender_pending", persisted)
+
+    def test_extract_features_marks_echo_lines_and_vectorized_f0(self):
+        import numpy as np
+        from unittest.mock import patch
+        from ktvibes import duet
+
+        sr = duet.SR
+        t = np.arange(sr, dtype=np.float32) / sr
+        tone = 0.5 * np.sin(2.0 * np.pi * 220.0 * t)
+        f0, rms_db, ac_pk = duet._estimate_f0_rms_ac(tone, sr)
+        self.assertAlmostEqual(f0, 220.0, delta=6.0)
+        self.assertGreater(ac_pk, 0.9)
+        self.assertGreater(rms_db, -15.0)
+        self.assertEqual(duet._estimate_f0_rms_ac(np.zeros(200, dtype=np.float32), sr), (0.0, -60.0, 0.0))
+
+        class FakeModel:
+            def __call__(self, x):
+                import torch
+                return torch.ones((len(x), 16), dtype=torch.float32)
+
+        lines = [
+            self._unit("Lead line", 0.0, 1.0),
+            self._unit("(echo line)", 0.0, 1.0),
+        ]
+        with patch.object(duet, "_load", return_value=FakeModel()):
+            feats = duet._extract_features(lines, tone, sr, wav16=tone)
+        self.assertEqual(len(feats), 2)
+        self.assertFalse(feats[0]["over"])
+        self.assertTrue(feats[1]["over"])

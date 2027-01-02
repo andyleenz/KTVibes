@@ -9,7 +9,7 @@ import uuid
 from . import songbook
 from .lyrics import GUIDE_SLOTS, cantonese
 
-DISPLAY = {"video_mode": ("show", "blur", "hide"), "lyric_mode": ("two", "scroll", "off"), "theme": ("default", "classic"),
+DISPLAY = {"video_mode": ("show", "blur", "hide"), "lyric_mode": ("two", "scroll", "off"), "duet_mode": ("auto", "off"), "theme": ("default", "classic"),
            "video_download": ("on", "off")}
 def following(options, current):
     """The option after `current`, wrapping round: what a "cycle" control switches to."""
@@ -48,6 +48,7 @@ class State:
         self.video_mode = "show"  # show | blur | hide: blur suits lyric videos, whose own lyrics clash
         self.video_download = "on"  # on | off: off saves a slow connection; videos already downloaded still play
         self.lyric_mode = "two"  # two (classic two-line KTV) | scroll | off
+        self.duet_mode = "auto"  # auto | off: colour duet lyrics by singer
         self.theme = "default"  # default | classic (Korean noraebang look, with a room timer)
         self.room_ends = None  # unix time a Classic room's singing time runs out
         self.speed = 1.0  # playback tempo, 0.5-1.5; pitch is kept
@@ -80,7 +81,7 @@ class State:
         """Lyrics are large and only the TV draws them, so broadcasts leave them out (see broadcast)."""
         brief = lambda item: item if lyrics or item is None else {k: v for k, v in item.items() if k != "lyrics"}
         return {"current": brief(self.current), "upcoming": [brief(i) for i in self.upcoming], "playing": self.playing,
-                "offset": self.offset, "vocal": self.vocal, "music": self.music, "guide": self.guide, "guides": self.guides(), "lyric_scale": self.lyric_scale, "video_mode": self.video_mode, "video_download": self.video_download, "lyric_mode": self.lyric_mode, "theme": self.theme, "room_ends": self.room_ends, "time_up": self.time_up(), "speed": self.speed, "key": self.key, "seek_id": self.seek_id, "position": self.position,
+                "offset": self.offset, "vocal": self.vocal, "music": self.music, "guide": self.guide, "guides": self.guides(), "lyric_scale": self.lyric_scale, "video_mode": self.video_mode, "video_download": self.video_download, "lyric_mode": self.lyric_mode, "duet_mode": self.duet_mode, "theme": self.theme, "room_ends": self.room_ends, "time_up": self.time_up(), "speed": self.speed, "key": self.key, "seek_id": self.seek_id, "position": self.position,
                 "transition_until": self.transition_until, "server_time": time.time(),
                 "player_connected": self.player is not None, "player_audio": self.player is not None and self.audio,
                 "revision": self.revision, "build": self.build}
@@ -96,6 +97,7 @@ class State:
         self.played = saved["played"] if isinstance(saved.get("played"), dict) else seed()
         self.theme = saved.get("theme") if saved.get("theme") in DISPLAY["theme"] else "default"
         self.video_download = "off" if saved.get("video_download") == "off" else "on"
+        self.duet_mode = "off" if saved.get("duet_mode") == "off" else "auto"
         self.room_ends = float(saved["room_ends"]) if self.theme == "classic" and isinstance(saved.get("room_ends"), (int, float)) else None
         entries = saved.get("upcoming", [])
         if saved.get("current"):
@@ -113,7 +115,7 @@ class State:
         brief = lambda i: {"id": i["id"], "artist": i["artist"], "title": i["title"]}
         data = {"current": self.current and {**brief(self.current), "position": self.position},
                 "upcoming": [brief(i) for i in self.upcoming if i["status"] != "error"], "played": self.played,
-                "theme": self.theme, "room_ends": self.room_ends, "video_download": self.video_download}
+                "theme": self.theme, "room_ends": self.room_ends, "video_download": self.video_download, "duet_mode": self.duet_mode}
         temporary = self.path.with_suffix(".tmp")
         temporary.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
         temporary.replace(self.path)

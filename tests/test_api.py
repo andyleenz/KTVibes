@@ -516,6 +516,7 @@ class APITests(unittest.TestCase):
         page = self.client.get('/remote').text
         for mode in GUIDES:
             self.assertIn(f'data-value="{mode}"', page)
+        self.assertIn('data-action="duet_mode"', page)
 
     def test_search_pages(self):
         with patch.object(self.main.youtube, 'search', return_value=[]) as search:
@@ -622,3 +623,97 @@ class PlayNextTests(unittest.IsolatedAsyncioTestCase):
         await state.add_next('eeeeeeeeeee', 'E', 'Five')
         self.assertIs(state.current, e)
         self.assertTrue(state.playing)
+
+
+class VoiceEditApiTests(unittest.TestCase):
+    def setUp(self):
+        from fastapi.testclient import TestClient
+        import ktvibes.main as main
+        self.main = main
+        self.temp = tempfile.TemporaryDirectory()
+        self.cache = patch.object(main, 'CACHE', Path(self.temp.name))
+        self.cache.start()
+        self.client = TestClient(main.app)
+        main.state.current = None
+        main.state.upcoming = []
+        main.state.duet_mode = 'auto'
+
+    def tearDown(self):
+        self.main.state.current = None
+        self.main.state.upcoming = []
+        self.main.state.duet_mode = 'auto'
+        self.cache.stop()
+        self.temp.cleanup()
+
+    def _seed_song(self, video_id='aaaaaaaaaaa'):
+        import hashlib
+        import json
+        from ktvibes import worker
+        folder = Path(self.temp.name) / video_id
+        folder.mkdir()
+        raw = '[00:01.00] Hello\n[00:03.00] World\n[00:05.00] \n'
+        (folder / 'meta.json').write_text(json.dumps({'artist': 'A', 'title': 'Song', 'duration': 10}), encoding='utf-8')
+        (folder / 'lyrics.lrc').write_text(raw, encoding='utf-8')
+        (folder / 'vocals.opus').touch()
+        lines = [
+            {'t': 1.0, 'text': 'Hello', 'units': [['Hello', 1.0, 2.5]], 'voice': 'v1'},
+            {'t': 3.0, 'text': 'World', 'units': [['World', 3.0, 4.5]], 'voice': 'v2'},
+            {'t': 5.0, 'text': ''},
+        ]
+        sha = hashlib.sha256(raw.encode()).hexdigest()
+        worker.save_timed(folder, f'{worker.TIMING_VERSION}:{sha}', True, lines)
+        return folder, lines
+
+    def test_get_voices_and_detect_without_overwriting_saved_file(self):
+        import json
+        import numpy as np
+        folder, _ = self._seed_song()
+        got = self.client.get('/api/songs/aaaaaaaaaaa/voices')
+        self.assertEqual(got.status_code, 200)
+        body = got.json()
+        self.assertFalse(body['voices_edited'])
+        self.assertEqual([ln.get('voice') for ln in body['lines']], ['v1', 'v2', None])
+
+        seen = []
+        def fake_detect(lines, samples, rate, allow_pending=True):
+            seen.append(([ln.get('voice') for ln in lines], allow_pending))
+            lines[0]['voice'] = 'v2'
+            lines[1]['voice'] = 'both'
+            return False
+
+        with patch.object(self.main.worker.sf, 'read', return_value=(np.zeros(16000, dtype=np.float32), 16000)), \
+             patch.object(self.main.worker.duet, 'detect_with_status', side_effect=fake_detect):
+            detected = self.client.get('/api/songs/aaaaaaaaaaa/voices', params={'detect': 'true'})
+        self.assertEqual(detected.status_code, 200)
+        self.assertEqual(seen, [([None, None, None], False)])  # stale voices cleared & allow_pending=False
+        self.assertEqual([ln.get('voice') for ln in detected.json()['lines']], ['v2', 'both', None])
+        self.assertFalse(detected.json()['voices_edited'])
+
+        saved = json.loads((folder / 'timed.json').read_text(encoding='utf-8'))
+        self.assertEqual([ln.get('voice') for ln in saved['lines']], ['v1', 'v2', None])
+
+    def test_post_voices_persists_updates_live_stage_and_enables_duet_mode(self):
+        import json
+        from ktvibes.queue import State
+        folder, lines = self._seed_song()
+        item = State.entry('aaaaaaaaaaa', 'A', 'Song')
+        item.update(status='ready', lyrics=[dict(ln) for ln in lines], lyrics_rev=1)
+        self.main.state.current = item
+        self.main.state.duet_mode = 'off'
+
+        bad = self.client.post('/api/songs/aaaaaaaaaaa/voices', json={'voices': ['v1']})
+        self.assertEqual(bad.status_code, 409)
+
+        saved_resp = self.client.post(
+            '/api/songs/aaaaaaaaaaa/voices',
+            json={'voices': ['both', 'v3', 'v1'], 'voices_edited': True},
+        )
+        self.assertEqual(saved_resp.status_code, 200)
+        self.assertEqual(saved_resp.json(), {'saved': 3, 'applied': 'stage', 'voices_edited': True})
+
+        saved = json.loads((folder / 'timed.json').read_text(encoding='utf-8'))
+        self.assertTrue(saved['voices_edited'])
+        self.assertEqual([ln.get('voice') for ln in saved['lines']], ['both', 'v3', None])  # blank line stays untagged
+        self.assertEqual([ln.get('voice') for ln in item['lyrics']], ['both', 'v3', None])
+        self.assertEqual(item['lyrics_rev'], 2)
+        self.assertEqual(self.main.state.duet_mode, 'auto')

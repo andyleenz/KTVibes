@@ -31,7 +31,7 @@
 .tv[data-theme=classic] #lyrics .lyric{--o:.045em;font-family:'IBM Plex Sans KR',sans-serif;font-weight:700;color:#fff;text-shadow:none;filter:drop-shadow(var(--o) 0 0 #000) drop-shadow(calc(-1*var(--o)) 0 0 #000) drop-shadow(0 var(--o) 0 #000) drop-shadow(0 calc(-1*var(--o)) 0 #000) drop-shadow(.03em .05em 0 #000a)}
 .tv[data-theme=classic][data-lyrics=two] #lyrics .lyric[data-slot="0"]{text-align:left}
 .tv[data-theme=classic][data-lyrics=two] #lyrics .lyric[data-slot="1"]{text-align:right}
-.tv[data-theme=classic] #lyrics .lyric.active .unit{background:linear-gradient(90deg,#2ab4ff calc(var(--p)*100%),#fff calc(var(--p)*100%));-webkit-background-clip:text;background-clip:text;color:transparent}
+.tv[data-theme=classic] #lyrics .lyric.active .unit{background:linear-gradient(90deg,var(--wipe,#2ab4ff) calc(var(--p)*100%),var(--unsung,#fff) calc(var(--p)*100%));-webkit-background-clip:text;background-clip:text;color:transparent}
 /* Classic styling throughout: the noraebang palette replaces the greens, Plex KR replaces DM Sans and Space Grotesk. */
 .tv[data-theme=classic]{--bg:#0a0a1a;--panel:#14143a;--line:#2e2e66;--ink:#f2f3ff;--muted:#9aa0c8;--lime:#ffe14a;--on-accent:#1b1f5a;--digits:#7fe3ff;font-family:'IBM Plex Sans KR','Noto Sans CJK KR',sans-serif;background:radial-gradient(ellipse at 65% 30%,#26206a 0%,#120f3a 40%,#0a0a1a 75%)}
 .tv[data-theme=classic] :is(h1,h2,h3,.brand,.countdown text,.osd-text span){font-family:'IBM Plex Sans KR','Noto Sans CJK KR',sans-serif;letter-spacing:-.02em}
@@ -46,15 +46,15 @@
 /* 3. Machine-style lyrics: the heaviest Korean gothic (like TJ's), hard offset shadow, cyan when sung, tight lines, lower on screen. */
 .tv[data-theme=classic] #lyrics .lyric{font-family:'Noto Sans KR',sans-serif;font-weight:900;line-height:.95;filter:drop-shadow(3px 3px 0 #05050b) drop-shadow(-1px -1px 0 #05050b) drop-shadow(1px -1px 0 #05050b) drop-shadow(-1px 1px 0 #05050b)}
 .tv[data-theme=classic] #lyrics .lyric:has(.ruby,.kana-group){line-height:1.8}  /* room for a pronunciation guide */
-.tv[data-theme=classic] #lyrics .lyric.active .unit,.tv[data-theme=classic] #lyrics .lyric.active .kana-group rt>span{background:linear-gradient(90deg,#39cfff calc(var(--p)*100%),#fff calc(var(--p)*100%));-webkit-background-clip:text;background-clip:text;color:transparent}
-.tv[data-theme=classic] #lyrics .lyric.active{color:#39cfff}
+.tv[data-theme=classic] #lyrics .lyric.active .unit,.tv[data-theme=classic] #lyrics .lyric.active .kana-group rt>span{background:linear-gradient(90deg,var(--wipe,#39cfff) calc(var(--p)*100%),var(--unsung,#fff) calc(var(--p)*100%));-webkit-background-clip:text;background-clip:text;color:transparent}
+.tv[data-theme=classic] #lyrics .lyric.active{color:var(--wipe,#39cfff)}
 /* 4. A lighter veil: real machines keep the video's colour. */
 .tv[data-theme=classic] #ambient{opacity:1;filter:none}
 .tv[data-theme=classic]:not(.has-video)::before{content:'';position:fixed;inset:0;z-index:-1;background:linear-gradient(rgba(8,8,35,.58),rgba(8,8,35,.72));pointer-events:none}
 /* Between songs the break background wins over a music video's black, as in Default. */
 .tv.between[data-theme=classic],.tv.between.has-video[data-theme=classic]{background:radial-gradient(ellipse at 50% 40%,#2a1f6a,#0a0a1a 70%)}
 .tv[data-theme=classic].has-video .stage{height:calc(100vh - calc(11*var(--u)))}  /* lyrics sit just above the machine strip */
-.tv[data-theme=classic][data-lyrics=two] #lyrics .lyric.past{color:#39cfff}  /* a fully sung line stays the sung colour */
+.tv[data-theme=classic][data-lyrics=two] #lyrics .lyric.past{color:var(--wipe,#39cfff)}  /* a fully sung line stays the sung colour */
 .tv[data-theme=classic] :is(.cb-number,.cb-dial,.cb-right){font-family:DSEG7,'Share Tech Mono',monospace}
 /* Between songs: the 예약곡 board over a turning starburst. */
 .tv[data-theme=classic] .burst{position:fixed;inset:-60vmax;z-index:-2;display:none;background:radial-gradient(closest-side,#6fb6ff44,transparent 35%),repeating-conic-gradient(#1d2aa8 0 6deg,#14197a 6deg 12deg);animation:burst-spin 80s linear infinite;pointer-events:none}
