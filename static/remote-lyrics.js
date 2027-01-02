@@ -2,16 +2,32 @@
 // remote.js calls lyricsState() on every state update; the view fetches lines itself (broadcasts leave them out).
 import {$,el,api,clock,thumbnail,livePosition,REDUCED} from './shared.js';
 
-let state=null,send=null,lines=[],loaded='',frame=0,manual=0,lineEls=[],unitEls=[],shown=null,swiped=false,y=0,song='',second=-1;
+let state=null,send=null,lines=[],loaded='',frame=0,manual=0,lineEls=[],unitEls=[],shown=null,swiped=false,y=0,song='',second=-1,canTranscribe=false,localGeneratingKey=null;
 const view=$('lyrics-view'),list=$('lv-lines'),scroller=$('lv-scroll'),positionEl=$('lv-position'),fillEl=$('lv-fill');
 const setY=v=>{y=Math.min(0,v);list.style.transform=`translateY(${y}px)`;};
 
 const startOf=i=>lines[i]?.units?.[0]?.[1]??lines[i]?.t??Infinity;
 const endOf=i=>lines[i]?.units?.at(-1)?.[2]??startOf(i+1);
 
+function syncGenerateButton(){
+ const btn=list.querySelector('.lv-generate');if(!btn)return;
+ const c=state?.current,busy=Boolean(c&&(c.relyric==='transcribe'||localGeneratingKey===c.key)),part=c?.relyric==='transcribe'?c.relyric_progress:null;
+ btn.disabled=busy;
+ btn.textContent=busy?(part!=null?`Generating… ${Math.round(part*100)}%`:'Generating…'):'Generate lyrics (AI)';
+}
+
 function build(){
  lineEls=[];unitEls=[];shown=null;setY(0);
- if(!lines.length){const none=el('div',undefined,'lv-none');none.append(el('p','No lyrics'));if(state?.current)none.append(el('button','Find lyrics','lv-find'));list.replaceChildren(none);return;}  // remote.js opens the picker
+ if(!lines.length){
+  const none=el('div',undefined,'lv-none');none.append(el('p','No lyrics'));
+  if(state?.current){
+   const actions=el('div',undefined,'lv-none-actions');
+   if(canTranscribe)actions.append(el('button','Generate lyrics (AI)','lv-generate'));
+   actions.append(el('button','Find lyrics','lv-find'));
+   none.append(actions);
+  }
+  list.replaceChildren(none);syncGenerateButton();return;
+ }  // remote.js opens the picker
  list.replaceChildren(...lines.map((line,i)=>{
   const p=el('p',line.units?undefined:line.text||'♪');p.dir='auto';
   unitEls[i]=(line.units||[]).map(([text])=>{const span=el('span',text,'w');p.append(span);return span;});
@@ -90,6 +106,17 @@ export function lyricsState(next){
  const seeked=state&&next.seek_id!==state.seek_id;state=next;
  if(view.hidden)return;
  header();load();if(seeked)manual=0,shown=null;
+ if(!lines.length)syncGenerateButton();
+}
+export function setLyricsCapabilities(caps){
+ const next=!!caps?.can_transcribe;
+ if(next===canTranscribe)return;
+ canTranscribe=next;
+ if(!lines.length&&!view.hidden)build();
+}
+export function setLyricsGenerating(key){
+ localGeneratingKey=key||null;
+ if(!lines.length)syncGenerateButton();
 }
 
 $('lv-close').onclick=()=>closeLyrics();

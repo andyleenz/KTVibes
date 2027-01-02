@@ -4,6 +4,7 @@ import io
 import json
 import os
 import shutil
+import time
 from pathlib import Path
 import socket
 import math
@@ -14,7 +15,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 from .queue import State
-from . import lyrics, songbook, stems, worker, youtube
+from . import align, lyrics, songbook, stems, worker, youtube
 
 ROOT = Path(__file__).resolve().parent.parent
 CACHE = Path(os.environ.get("KTVIBES_CACHE", ROOT / "cache"))
@@ -99,6 +100,8 @@ class Song(BaseModel):
     id: str = Field(pattern=r"^[A-Za-z0-9_-]{11}$")
     artist: str = Field(min_length=1, max_length=200)
     title: str = Field(min_length=1, max_length=300)
+    duration: float | None = Field(default=None, ge=0, le=7200)
+    source_title: str = Field(default="", max_length=400)
 
     @field_validator("artist", "title")
     @classmethod
@@ -107,6 +110,54 @@ class Song(BaseModel):
         if not value:
             raise ValueError("Artist and title must not be blank")
         return value
+
+class ProbeItem(BaseModel):
+    id: str = Field(pattern=r"^[A-Za-z0-9_-]{11}$")
+    artist: str = Field(default="", max_length=200)
+    title: str = Field(min_length=1, max_length=300)
+    duration: float | None = Field(default=None, ge=0, le=7200)
+    source_title: str = Field(default="", max_length=400)
+
+class ProbeRequest(BaseModel):
+    items: list[ProbeItem] = Field(max_length=12)
+
+@app.post("/api/search/lyrics-status")
+async def search_lyrics_status(req: ProbeRequest):
+    """Lightweight batched LRCLIB availability probe for visible search results."""
+    statuses: dict[str, str] = {}
+    to_probe: list[ProbeItem] = []
+    for item in req.items:
+        folder = CACHE / item.id
+        local = None
+        if (folder / "lyrics.lrc").is_file():
+            local = "synced"
+        elif (folder / "meta.json").is_file():
+            meta = songbook.read(folder / "meta.json") or {}
+            if (
+                meta.get("lyrics_version") == worker.LYRICS_VERSION
+                and time.time() - meta.get("lyrics_checked", 0) < worker.LYRICS_RECHECK
+            ):
+                local = meta.get("lyrics_status") or "none"
+        if local is not None:
+            statuses[item.id] = local
+        else:
+            to_probe.append(item)
+    if to_probe:
+        results = await asyncio.gather(
+            *(
+                lyrics.probe(
+                    item.artist,
+                    item.title,
+                    item.duration,
+                    (item.source_title,) if item.source_title else (),
+                )
+                for item in to_probe
+            ),
+            return_exceptions=True,
+        )
+        for item, result in zip(to_probe, results):
+            statuses[item.id] = result if isinstance(result, str) else "unknown"
+    return {"statuses": statuses}
 
 def prepared_songs() -> dict:
     """Cached songs with stems and confirmed details, by video id."""
@@ -120,7 +171,9 @@ def prepared_songs() -> dict:
         video_id = meta_path.parent.name
         if youtube.ID.fullmatch(video_id) and meta.get("artist") and meta.get("title") and stems.prepared(meta_path.parent):
             songs[video_id] = {"id": video_id, "artist": meta["artist"], "title": meta["title"], "duration": meta.get("duration"),
-                               "thumbnail": f"https://i.ytimg.com/vi/{video_id}/mqdefault.jpg", "prepared": prepared, "number": meta.get("number")}
+                               "thumbnail": f"https://i.ytimg.com/vi/{video_id}/mqdefault.jpg", "prepared": prepared,
+                               "number": meta.get("number"), "has_lyrics": (meta_path.parent / "lyrics.lrc").is_file(),
+                               "lyrics_source": meta.get("lyrics_source")}
     return songs
 
 @app.get("/api/recent")
@@ -152,6 +205,23 @@ def song_meta(video_id: str) -> tuple[Path, dict]:
         raise HTTPException(409, "This song isn't fully prepared yet")
     return folder, meta
 
+def song_lookup_meta(video_id: str) -> tuple[Path, dict]:
+    """Like song_meta(), but also resolves queued songs before meta.json exists on disk."""
+    if not youtube.ID.fullmatch(video_id):
+        raise HTTPException(404, "Song not found")
+    folder = CACHE / video_id
+    if (folder / "meta.json").is_file():
+        return song_meta(video_id)
+    item = state.loaded(video_id) or state.waiting(video_id)
+    if item:
+        return folder, {
+            "artist": item["artist"],
+            "title": item["title"],
+            "duration": float(item.get("duration") or 0),
+            "source_title": item.get("source_title") or "",
+        }
+    raise HTTPException(404, "Song not found")
+
 def lrclib_failed(exc: Exception) -> HTTPException:
     """LRCLIB's rate limit (429) and busy (503) answers pass through with how long to wait, so the remote
     can hold off instead of being refused again; anything else is a plain lookup failure."""
@@ -171,21 +241,40 @@ def lrclib_failed(exc: Exception) -> HTTPException:
 async def lyric_options(video_id: str, q: str = Query("", max_length=200)):
     """Every LRCLIB version that fits the song, best first, so the remote can pick a language or edition.
     With `q`, a free-text search instead, for songs the automatic lookup missed or got wrong."""
-    folder, meta = song_meta(video_id)
+    folder, meta = song_lookup_meta(video_id)
     current = (folder / "lyrics.lrc").read_text(encoding="utf-8") if (folder / "lyrics.lrc").is_file() else ""
     try:
         found = await (lyrics.search(q.strip(), meta["duration"]) if q.strip() else
-                       lyrics.candidates(meta["artist"], meta["title"], meta["duration"], (meta.get("source_title") or "",), exhaustive=True))
+                       lyrics.candidates(meta["artist"], meta["title"], meta["duration"], (meta.get("source_title") or "",), exhaustive=True, include_plain=True))
     except Exception as exc:
         raise lrclib_failed(exc) from exc
     options = []
+    if not q.strip() and current and meta.get("lyrics_source") == "ai":
+        ai_lines = [line["text"] for line in lyrics.parse_lrc(current) if line.get("text")]
+        if ai_lines:
+            options.append({
+                "id": "ai",
+                "source": "ai",
+                "track": "Generated from vocals (Whisper)",
+                "artist": meta.get("artist") or "",
+                "album": "",
+                "language": lyrics.LANGUAGES[lyrics.script(current)],
+                "lines": len(ai_lines),
+                "preview": ai_lines[:2],
+                "current": True,
+                "synced": True,
+                "difference": 0,
+            })
     for c in found:
-        raw = c.get("syncedLyrics") or ""
-        lines = [line["text"] for line in lyrics.parse_lrc(raw) if line.get("text")]
+        synced = lyrics.is_synced(c)
+        raw = (c.get("syncedLyrics") or "") if synced else (c.get("plainLyrics") or "")
+        lines = [line["text"] for line in (lyrics.parse_lrc(raw) if synced else lyrics.parse_plain(raw)) if line.get("text")]
+        is_current = bool(current) and ((synced and raw == current) or (meta.get("lyrics_record_id") is not None and c.get("id") == meta.get("lyrics_record_id")))
         options.append({"id": c.get("id"), "track": c.get("trackName"), "artist": c.get("artistName"), "album": c.get("albumName"),
-                        "language": lyrics.LANGUAGES[lyrics.script(raw)], "lines": len(lines), "preview": lines[:2], "current": raw == current,
+                        "language": lyrics.LANGUAGES[lyrics.script(raw)], "lines": len(lines), "preview": lines[:2], "current": is_current,
+                        "synced": synced,
                         # seconds longer (+) or shorter than this song: a big gap usually means another version
-                        "difference": round(float(c.get("duration") or 0) - meta["duration"])})
+                        "difference": round(float(c.get("duration") or 0) - meta["duration"]) if meta.get("duration") else 0})
     return options
 
 class LyricChoice(BaseModel):
@@ -195,7 +284,7 @@ class LyricChoice(BaseModel):
 async def choose_lyrics(video_id: str, choice: LyricChoice):
     """Save the chosen version. A song on stage or ready in the queue switches to it as well: `applied` is
     "stage", "queue" or "saved". While that runs its entry carries `relyric`, so every screen can show progress."""
-    folder, _ = song_meta(video_id)
+    folder, meta = song_lookup_meta(video_id)
     busy = HTTPException(409, "This song is still being prepared. Try again once it's ready.")
     if state.preparing(video_id):
         raise busy
@@ -208,16 +297,81 @@ async def choose_lyrics(video_id: str, choice: LyricChoice):
             chosen = await lyrics.record(choice.id)
         except Exception as exc:
             raise lrclib_failed(exc) from exc
-        if not chosen or not lyrics.STAMP.search(chosen.get("syncedLyrics") or ""):
+        synced = bool(chosen and lyrics.is_synced(chosen))
+        plain_only = bool(chosen and lyrics.is_plain_only(chosen))
+        if not synced and not plain_only:
             raise HTTPException(404, "That lyrics version is no longer available")
-        raw = chosen["syncedLyrics"]
         if state.preparing(video_id):
             raise busy
+        vocals = stems.path(folder, "vocals")
+        if plain_only:
+            if vocals is None:
+                raise HTTPException(409, "Wait until vocal separation finishes to align unsynced lyrics.")
+            target = target or state.loaded(video_id)
+            if target:
+                target["relyric"] = target.get("relyric") or choice.id
+                progress_cb = worker.reporter(state, target, choice.id, ("relyric", "relyric_progress"))
+            else:
+                progress_cb = None
+            try:
+                _, lines = await asyncio.to_thread(worker.timed_plain_lyrics, folder, chosen["plainLyrics"], vocals, progress_cb)
+                lyrics.line_starts(lines)
+            except Exception as exc:
+                worker.log.exception("Could not align unsynced lyrics for %s", video_id)
+                raise HTTPException(500, "Couldn't align these lyrics to the song. The old ones are still in place.") from exc
+            if target and target.get("relyric") != choice.id:
+                raise HTTPException(409, "Someone picked other lyrics for this song")
+            folder, meta = song_meta(video_id)
+            meta["lyrics_identity"] = [meta["artist"], meta["title"]]
+            meta["lyrics_source"] = "plain"
+            meta["lyrics_record_id"] = choice.id
+            meta["lyrics_status"] = "synced"
+            meta["lyrics_version"] = worker.LYRICS_VERSION
+            meta["lyrics_checked"] = time.time()
+            meta.pop("lyric_offset", None)
+            worker.save_meta(folder, meta)
+            applied = "saved"
+            if target:
+                target.update(lyrics=lines, lyrics_rev=target.get("lyrics_rev", 0) + 1, lyrics_status="synced", lyrics_source="plain", offset=0)
+                if target is state.current:
+                    applied, state.offset = "stage", 0
+                elif any(item is target for item in state.upcoming):
+                    applied = "queue"
+            return {"saved": choice.id, "applied": applied}
+        raw = chosen["syncedLyrics"]
         target = target or state.loaded(video_id)
+        if not target and vocals is None:
+            folder.mkdir(parents=True, exist_ok=True)
+            existing = songbook.read(folder / "meta.json") or {}
+            merged = {**meta, **existing} if isinstance(existing, dict) else dict(meta)
+            merged["artist"] = merged.get("artist") or meta["artist"]
+            merged["title"] = merged.get("title") or meta["title"]
+            if meta.get("duration") and not merged.get("duration"):
+                merged["duration"] = meta["duration"]
+            if meta.get("source_title") and not merged.get("source_title"):
+                merged["source_title"] = meta["source_title"]
+            (folder / "lyrics.lrc").write_text(raw, encoding="utf-8")
+            merged["lyrics_identity"] = [merged["artist"], merged["title"]]
+            merged["lyrics_source"] = "synced"
+            merged["lyrics_record_id"] = choice.id
+            merged["lyrics_status"] = "synced"
+            merged["lyrics_version"] = worker.LYRICS_VERSION
+            merged["lyrics_checked"] = time.time()
+            merged.pop("lyric_offset", None)
+            worker.save_meta(folder, merged)
+            waiting = state.waiting(video_id)
+            if waiting:
+                waiting["lyrics_status"] = "synced"
+                waiting["lyrics_source"] = "synced"
+                waiting.pop("_prefetched_lyrics", None)
+                state.wake.set()
+                await state.broadcast()
+                return {"saved": choice.id, "applied": "queue"}
+            return {"saved": choice.id, "applied": "saved"}
         if target:
             target["relyric"] = target.get("relyric") or choice.id
             try:
-                lines = await asyncio.to_thread(worker.timed_lyrics, folder, raw, stems.path(folder, "vocals"), lyrics.parse_lrc(raw),
+                lines = await asyncio.to_thread(worker.timed_lyrics, folder, raw, vocals, lyrics.parse_lrc(raw),
                                                 worker.reporter(state, target, choice.id, ("relyric", "relyric_progress")))
                 lyrics.line_starts(lines)
             except Exception as exc:
@@ -228,11 +382,17 @@ async def choose_lyrics(video_id: str, choice: LyricChoice):
         folder, meta = song_meta(video_id)  # read again: it may have changed while the words were timed
         (folder / "lyrics.lrc").write_text(raw, encoding="utf-8")
         meta["lyrics_identity"] = [meta["artist"], meta["title"]]
+        meta["lyrics_source"] = "synced"
+        meta["lyrics_record_id"] = choice.id
+        meta["lyrics_status"] = "synced"
+        meta["lyrics_version"] = worker.LYRICS_VERSION
+        meta["lyrics_checked"] = time.time()
+        meta["ai_lyrics_attempted"] = True
         meta.pop("lyric_offset", None)  # a nudge for other lyrics no longer fits
         worker.save_meta(folder, meta)
         applied = "saved"
         if target:
-            target.update(lyrics=lines, lyrics_rev=target.get("lyrics_rev", 0) + 1, offset=0)
+            target.update(lyrics=lines, lyrics_rev=target.get("lyrics_rev", 0) + 1, lyrics_status="synced", lyrics_source="synced", offset=0)
             if target is state.current:
                 applied, state.offset = "stage", 0
             elif any(item is target for item in state.upcoming):
@@ -240,6 +400,57 @@ async def choose_lyrics(video_id: str, choice: LyricChoice):
         return {"saved": choice.id, "applied": applied}
     finally:
         if target and target.get("relyric") == choice.id:
+            del target["relyric"]
+            target.pop("relyric_progress", None)
+            await state.broadcast()
+
+@app.post("/api/songs/{video_id}/lyrics/transcribe")
+async def transcribe_lyrics(video_id: str):
+    """Whisper vocal transcription (auto on fast GPUs, opt-in button on CPU/low-VRAM), gated by vocal energy checks."""
+    if not align.can_transcribe():
+        raise HTTPException(400, "Vocal transcription requires Whisper (stable-ts) to be installed.")
+    folder, _ = song_meta(video_id)
+    if state.preparing(video_id):
+        raise HTTPException(409, "This song is still being prepared. Try again once it's ready.")
+    if stems.path(folder, "vocals") is None:
+        raise HTTPException(409, "Vocals stem is not ready yet.")
+    target = state.loaded(video_id)
+    try:
+        if target:
+            target.update(relyric="transcribe", relyric_progress=None)
+            await state.broadcast(persist=False)
+            progress_cb = worker.reporter(state, target, "transcribe", ("relyric", "relyric_progress"))
+        else:
+            progress_cb = None
+        try:
+            _, lines = await asyncio.to_thread(worker.transcribe_song_lyrics, folder, progress_cb)
+            lyrics.line_starts(lines)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        if target and target.get("relyric") != "transcribe":
+            raise HTTPException(409, "Someone picked other lyrics for this song")
+        folder, meta = song_meta(video_id)
+        meta["lyrics_identity"] = [meta["artist"], meta["title"]]
+        meta["lyrics_source"] = "ai"
+        meta["lyrics_status"] = "synced"
+        meta["lyrics_version"] = worker.LYRICS_VERSION
+        meta["lyrics_checked"] = time.time()
+        meta["ai_lyrics_attempted"] = True
+        meta.pop("lyrics_record_id", None)
+        meta.pop("lyric_offset", None)
+        worker.save_meta(folder, meta)
+        applied = "saved"
+        if target:
+            target.update(lyrics=lines, lyrics_rev=target.get("lyrics_rev", 0) + 1, lyrics_status="synced", lyrics_source="ai", offset=0)
+            if target is state.current:
+                applied, state.offset = "stage", 0
+            elif any(item is target for item in state.upcoming):
+                applied = "queue"
+        return {"applied": applied, "lines": len(lines)}
+    finally:
+        if target and target.get("relyric") == "transcribe":
             del target["relyric"]
             target.pop("relyric_progress", None)
             await state.broadcast()
@@ -260,10 +471,18 @@ async def delete_song(video_id: str):
     await state.broadcast()
     return {"deleted": video_id}
 
+def _song_details(song: Song) -> dict:
+    details = {}
+    if song.duration and song.duration > 0:
+        details["duration"] = song.duration
+    if song.source_title.strip():
+        details["source_title"] = song.source_title.strip()
+    return details
+
 @app.post("/api/queue", status_code=201)
 async def enqueue(song: Song):
     try:
-        return await state.add(song.id, song.artist, song.title)
+        return await state.add(song.id, song.artist, song.title, **_song_details(song))
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
 
@@ -271,7 +490,7 @@ async def enqueue(song: Song):
 async def enqueue_next(song: Song):
     """Sing a song next, from Search or Recent: queued at the front, or moved there if it is already waiting."""
     try:
-        return await state.add_next(song.id, song.artist, song.title)
+        return await state.add_next(song.id, song.artist, song.title, **_song_details(song))
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
 
@@ -301,7 +520,12 @@ def remote_url():
 
 @app.get("/api/config")
 async def config():
-    return {"remote_url": remote_url()}
+    return {
+        "remote_url": remote_url(),
+        "gpu": align.is_gpu(),
+        "can_transcribe": align.can_transcribe(),
+        "auto_transcribe": align.auto_transcribe(),
+    }
 
 @app.get("/api/qr.svg")
 async def qr():

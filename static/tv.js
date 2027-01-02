@@ -1,7 +1,7 @@
 import {$,el,connect,api,clock,throttle,prepLabel,syncRanges,REDUCED,thumbnail,newSongs,GUIDE_BADGES,prepStatus} from './shared.js';
 const music=$('instrumental'),voice=$('vocals'),video=$('backdrop');
 video.muted=true;
-let breather=0,guide,state,lyrics=[],firstLine=-1,stemGain=1,currentKey=null,context,musicGain,voiceGain,shifter,enabled=false,activeLine=-1,starting=false,generation=0,lastReport=0,seekTo=null,serverSkew=0,buffering=false,videoStarting=false,lyricsPositioned=false,lastSeek=0,shownPair='',fitKey='';
+let breather=0,guide,state,lyrics=[],firstLine=-1,stemGain=1,currentKey=null,context,musicGain,voiceGain,shifter,enabled=false,activeLine=-1,starting=false,generation=0,lastReport=0,seekTo=null,serverSkew=0,buffering=false,videoStarting=false,lyricsPositioned=false,lastSeek=0,shownPair='',fitKey='',canTranscribe=false,generatingKey=null;
 const error=text=>$('tv-error').textContent=text;
 // This screen remembers its own display settings and restores them each time it (re)connects.
 const SETTINGS='ktvibes.tv-settings',SETTING_KEYS=['lyric_scale','vocal','guide','video_mode','lyric_mode'];let restoring=false;
@@ -54,7 +54,7 @@ const send=connect('tv',render,error,()=>{restoring=true;send({action:'audio',va
 function saved(){try{return JSON.parse(localStorage.getItem(SETTINGS))||{};}catch{return {};}}
 function remember(s){try{localStorage.setItem(SETTINGS,JSON.stringify(Object.fromEntries(SETTING_KEYS.map(k=>[k,s[k]]))));}catch{}}
 function restore(s){const mine=saved();for(const action of SETTING_KEYS){const value=mine[action];if(value!==undefined&&value!==s[action])send({action,value});}}
-api('/api/config').then(c=>$('sticker-url').textContent=c.remote_url).catch(e=>error(e.message));
+api('/api/config').then(c=>{$('sticker-url').textContent=c.remote_url;canTranscribe=!!c.can_transcribe;updateNoLyrics();}).catch(e=>error(e.message));
 function render(next){
  state=next;if(restoring){if(!state.standby){restoring=false;restore(state);}}else remember(state);if(state.guide!==guide){if(guide!==undefined)showGuideBadge(state.guide);guide=state.guide;document.body.dataset.guide=guide;}showChanges(state);showLyricChange(state);showQueueChange(state);document.body.style.setProperty('--lyric-scale',state.lyric_scale??1.5);document.body.dataset.video=state.video_mode||'show';document.body.dataset.lyrics=state.lyric_mode||'two';document.body.dataset.theme=state.theme||'default';showClassicBar(state);showSpecs(state);roomClock();serverSkew=state.server_time-Date.now()/1000;$('vocal').value=state.vocal;if(document.activeElement!==$('tv-music'))$('tv-music').value=state.music??1;$('tv-play').classList.toggle('paused',!state.playing);$('tv-play').setAttribute('aria-label',state.playing?'Pause':'Play');$('tv-guide').textContent=GUIDE_BADGES[state.guide]?.[0]??'Aa';$('tv-guide').hidden=(state.guides||[]).length<2;syncRanges();applyGain();
  const queued=state.upcoming.filter(i=>i.status!=='error');
@@ -92,6 +92,7 @@ function render(next){
   }else{lyrics=[];firstLine=-1;video.pause();video.removeAttribute('src');video.load();video.hidden=true;$('video-shade').hidden=true;music.removeAttribute('src');voice.removeAttribute('src');music.load();voice.load();$('elapsed').textContent='0:00';$('duration').textContent='0:00';$('progress').parentElement.style.setProperty('--p',0);}
  }
  else if(state.current&&(state.current.lyrics_rev||0)!==lyricsRev){activeLine=-1;relayout();showLyrics(state.current);}
+ updateNoLyrics();
  // A video that finishes downloading after its song has started joins in; frame() brings it into sync.
  if(state.current?.video&&!video.getAttribute('src')){video.src=`/media/${state.current.id}/video.mp4`;video.load();}
  // "Hide video" keeps the plain stage layout; the video element stays loaded so it can come back in sync.
@@ -284,7 +285,15 @@ function placeLyrics(list){
   }
   wipes[i]={spans:[...p.querySelectorAll('.unit')],rts};  // what frame() fills, found once here rather than every frame
   $('lyrics').append(p);
- });$('no-lyrics').hidden=!!lyrics.length;$('lyrics').hidden=!lyrics.length;
+ });$('no-lyrics').hidden=!!lyrics.length;$('lyrics').hidden=!lyrics.length;updateNoLyrics();
+}
+function updateNoLyrics(){
+ const btn=$('tv-generate'),c=state?.current;
+ btn.hidden=!(canTranscribe&&c&&!lyrics.length);
+ const busy=Boolean(c&&(c.relyric==='transcribe'||generatingKey===c.key));
+ const part=c?.relyric==='transcribe'?c.relyric_progress:null;
+ btn.disabled=busy;
+ btn.textContent=busy?(part!=null?`${classic()?'가사 생성 중…':'Generating…'} ${Math.round(part*100)}%`:(classic()?'가사 생성 중…':'Generating…')):(classic()?'AI 가사 생성':'Generate lyrics (AI)');
 }
 // Stems are stored scaled down to fit FLAC; the gain restores their original level.
 // Speed changes tempo only (the browser keeps pitch); the key shift is applied by the worklet.
@@ -316,6 +325,19 @@ $('tv-music').oninput=()=>sendMusic(Number($('tv-music').value));
 $('tv-play').onclick=()=>send({action:state?.playing?'pause':'play'});
 $('tv-skip').onclick=()=>send({action:'skip',key:currentKey});
 $('tv-guide').onclick=()=>send({action:'guide',value:'cycle'});
+$('tv-generate').onclick=async()=>{
+ const song=state?.current,btn=$('tv-generate');
+ if(!song||btn.disabled)return;
+ generatingKey=song.key;updateNoLyrics();error('');
+ try{
+  await api(`/api/songs/${encodeURIComponent(song.id)}/lyrics/transcribe`,{method:'POST'});
+ }catch(e){
+  error(e.message);showBadge('!','Lyrics',e.message,undefined,3500);
+ }finally{
+  if(generatingKey===song.key)generatingKey=null;
+  updateNoLyrics();
+ }
+};
 music.onwaiting=()=>{buffering=true;voice.pause();video.pause();};
 music.onplaying=()=>{buffering=false;if(retriedKey&&retriedKey===currentKey)error('');if(enabled&&state?.playing&&currentKey){voice.currentTime=music.currentTime;voice.play().catch(()=>error('Vocals could not resume. Pause and play to retry.'));}};
 // A song ends when its file does, or in Classic where its music stops (music_end), so the score never waits through trailing silence.
@@ -454,7 +476,7 @@ function showLyricChange(s){
  const c=s.current,before=lyricChange;lyricChange=c&&{key:c.key,rev:c.lyrics_rev||0,busy:!!c.relyric};
  if(!c||before?.key!==c.key)return;
  if(lyricChange.rev!==before.rev)showBadge('✓','Lyrics','Updated');
- else if(lyricChange.busy&&!before.busy)showBadge('≡','Lyrics','Changing…',undefined,60000);
+ else if(lyricChange.busy&&!before.busy)showBadge('≡','Lyrics',c.relyric==='transcribe'?'Generating…':'Changing…',undefined,60000);
  else if(before.busy&&!lyricChange.busy)showBadge('!','Lyrics','Not changed');
 }
 // Queue changes from any remote get the same card: what was added, removed, moved, or became ready.

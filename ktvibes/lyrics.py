@@ -4,9 +4,12 @@ import difflib
 import functools
 import itertools
 import json
+import math
 import re
 import sys
+import time
 import unicodedata
+import weakref
 
 STAMP = re.compile(r"\[(\d+):(\d+(?:\.\d+)?)\]")
 VOICE = re.compile(r"(v\d+):\s*")
@@ -61,6 +64,56 @@ def parse_lrc(raw: str) -> list[dict]:
                 if unit[2] is None:
                     unit[2] = after[1] if after else min(following["t"] if following else unit[1] + 1, unit[1] + 1.5)
     return lines
+
+def has_plain_lyrics(raw: str) -> bool:
+    """True when untimed lyric text contains at least one spoken line."""
+    for line in (raw or "").splitlines():
+        body = STAMP.sub("", line).strip()
+        if body and any(ch.isalnum() for ch in body):
+            return True
+    return False
+
+def parse_plain(raw: str) -> list[dict]:
+    """Parse unsynced plainLyrics into timed-placeholder line dicts."""
+    lines = []
+    for line in (raw or "").splitlines():
+        body = STAMP.sub("", line).strip()
+        if body:
+            voice = re.match(r"^(v\d+|both):\s*", body, re.I)
+            text = (body[voice.end():] if voice else body).strip()
+            if text:
+                entry = {"t": 0.0, "text": text}
+                if voice:
+                    entry["voice"] = voice[1].lower()
+                lines.append(entry)
+    return lines
+
+def format_lrc(lines: list[dict]) -> str:
+    """Serialize aligned lyric lines into standard [MM:SS.xx] LRC format."""
+    out = []
+    for line in lines:
+        text = (line.get("text") or "").strip()
+        if not text:
+            continue
+        units = line.get("units")
+        t = units[0][1] if units else line.get("t", 0.0)
+        cs = round(max(0.0, float(t)) * 100)
+        minutes, rem = divmod(cs, 6000)
+        seconds, centis = divmod(rem, 100)
+        out.append(f"[{minutes:02d}:{seconds:02d}.{centis:02d}] {text}")
+    return "\n".join(out)
+
+def is_synced(candidate: dict) -> bool:
+    """True when an LRCLIB record carries real synced timestamps."""
+    return bool(STAMP.search(candidate.get("syncedLyrics") or ""))
+
+def is_plain_only(candidate: dict) -> bool:
+    """True when a non-instrumental LRCLIB record has usable plainLyrics but no synced timestamps."""
+    return not is_synced(candidate) and not candidate.get("instrumental") and has_plain_lyrics(candidate.get("plainLyrics") or "")
+
+def record_text(candidate: dict) -> str:
+    """Preferred lyric body for script detection: syncedLyrics when valid, else plainLyrics."""
+    return (candidate.get("syncedLyrics") or "") if is_synced(candidate) else (candidate.get("plainLyrics") or "")
 
 def add_pinyin(lines: list[dict]) -> list[dict]:
     """Append tone-marked pinyin to each unit; whole-line context picks polyphone readings (还是 hái, 了解 liǎo)."""
@@ -414,10 +467,51 @@ def shift_lines(lines: list[dict], shift: float) -> list[dict]:
     return lines
 
 ECHO = re.compile(r"^\s*[(（][^()（）]*[)）]\s*$")
+TRAILING_ECHO = re.compile(r"^(.*\S)\s*([(（][^()（）]+[)）])\s*$")
 
 def echo(line: dict) -> bool:
     """A line wholly in brackets is a backing vocal ("(Caught in the undertow)"), often sung over the lead line."""
     return bool(ECHO.match(line.get("text") or ""))
+
+def is_standalone_echo(lines: list[dict], index: int, min_gap: float = 1.2) -> bool:
+    """True when a wholly parenthesized line sits in its own sequential LRC slot rather than overlapping a neighbor."""
+    line = lines[index]
+    if not echo(line) or line.get("split_echo"):
+        return False
+    prev_t = next((lines[j]["t"] for j in range(index - 1, -1, -1) if lines[j].get("text")), None)
+    next_t = next((lines[j]["t"] for j in range(index + 1, len(lines)) if lines[j].get("text")), None)
+    if prev_t is not None and line["t"] - prev_t < min_gap:
+        return False
+    if next_t is not None and next_t - line["t"] < min_gap:
+        return False
+    return True
+
+def split_echoes(lines: list[dict]) -> list[dict]:
+    """Split a trailing multi-word or 3+ CJK/Hangul parenthesized backing vocal into its own echo line."""
+    out: list[dict] = []
+    for index, line in enumerate(lines):
+        text = line.get("text") or ""
+        if not text or line.get("exact") or echo(line):
+            out.append(line)
+            continue
+        match = TRAILING_ECHO.match(text)
+        if not match:
+            out.append(line)
+            continue
+        lead, bracket = match.group(1).strip(), match.group(2).strip()
+        inner = bracket[1:-1].strip()
+        has_lead = bool(re.search(rf"[A-Za-z0-9{CJK}]", lead))
+        is_substantive = len(inner.split()) >= 2 or len(re.findall(rf"[{CJK}]", inner)) >= 3
+        if not has_lead or not is_substantive:
+            out.append(line)
+            continue
+        lead_w = sum(weight(u) for u in split_units(lead)) or 1
+        inner_w = sum(weight(u) for u in split_units(inner)) or 1
+        end_t = line_end(lines, index)
+        echo_t = round(line["t"] + max(0.0, end_t - line["t"]) * (lead_w / (lead_w + inner_w)), 2)
+        out.append({**line, "text": lead})
+        out.append({"t": echo_t, "text": bracket, "split_echo": True})
+    return out
 
 def line_end(lines: list[dict], index: int, longest: float = 15) -> float:
     """Where a line's singing must end: the next lead line's stamp. A backing-vocal line overlaps the lead,
@@ -443,12 +537,17 @@ def line_starts(lines: list[dict], lead: float = 0.3) -> list[dict]:
         units = line.get("units")
         first = units[0][1] if units else line["t"]
         backing = echo(line)
-        start = min(max(first - lead if units else first, 0 if backing else previous_end), first)
+        overlapping = backing and (
+            bool(line.get("split_echo"))
+            or not units
+            or (lead_index is not None and first < previous_end)
+        )
+        start = min(max(first - lead if units else first, 0 if overlapping else previous_end), first)
         line["start"] = previous_start = round(max(start, previous_start), 2)
         line.pop("over", None)
-        if backing and lead_index is not None:
+        if overlapping and lead_index is not None:
             line["over"] = lead_index
-        elif not backing:
+        else:
             lead_index, previous_end = index, units[-1][2] if units else line["t"]
     return lines
 
@@ -465,13 +564,39 @@ def time_units(lines: list[dict], energy, hop: float = 0.05) -> list[dict]:
         if line.get("units") or not line["text"]:
             continue
         units = split_units(line["text"])
-        # Energy can't tell a backing vocal from the lead, so this estimate stops at any next line.
-        end = min(lines[index + 1]["t"] if index + 1 < len(lines) else line["t"] + 8, line["t"] + 15)
-        # LRC stamps often come before the previous line is finished: start after its last aligned word.
-        previous = lines[index - 1].get("units") if index and not echo(line) else None
-        start = min(max(line["t"], previous[-1][2] if previous else 0), end - 0.5) if end - line["t"] > 0.5 else line["t"]
+        backing = echo(line)
+        if index + 1 < len(lines):
+            next_line = lines[index + 1]
+            next_units = next_line.get("units")
+            next_boundary = max(next_line["t"], next_units[0][1]) if next_units else next_line["t"]
+        else:
+            next_boundary = line["t"] + 8
+        if backing:
+            prev = lines[index - 1].get("units") if index else None
+            start = round(max(line["t"], prev[-1][2] - 0.3), 2) if prev else line["t"]
+            natural = min(4.5, max(1.8, sum(weight(u) for u in units) * 0.35))
+            audio_end = len(energy) * hop if len(energy) else start + natural
+            if next_boundary - start >= 1.5:
+                end = min(audio_end, next_boundary, start + natural + 1.0)
+            else:
+                end = min(audio_end, max(min(next_boundary, start + natural + 1.0), start + natural))
+        else:
+            end = min(next_boundary, line["t"] + 15)
+            # LRC stamps often come before the previous line is finished: start after its last aligned word.
+            previous = lines[index - 1].get("units") if index else None
+            start = min(max(line["t"], previous[-1][2] if previous else 0), end - 0.5) if end - line["t"] > 0.5 else line["t"]
         window = energy[int(start / hop): max(int(start / hop) + 1, int(end / hop))]
         active = window > max(floor, float(np.percentile(window, 90)) * 0.25) if len(window) else window
+        if not backing and previous and start <= previous[-1][2] + 0.1 and len(active) >= 20:
+            tail_n = max(1, int(round(0.4 / hop)))
+            gap_n = max(1, int(round(0.5 / hop)))
+            total_act = int(active.sum())
+            for g0 in range(min(tail_n + 1, len(active) - gap_n)):
+                if not active[g0:g0 + gap_n].any():
+                    if int(active[g0 + gap_n:].sum()) >= max(4, (total_act * 3) // 4):
+                        active = active.copy()
+                        active[:g0 + gap_n] = False
+                    break
         if active.sum() < 4:
             active = np.ones(max(1, int(min(end - start, len(units) * 0.4) / hop)), bool)
         clock = np.cumsum(active) * hop  # singing time elapsed at each frame end
@@ -482,7 +607,17 @@ def time_units(lines: list[dict], energy, hop: float = 0.05) -> list[dict]:
             # "left": frame where this point is reached (a unit ends when its singing finishes).
             frame = int(np.searchsorted(clock, fraction * total + (1e-9 if side == "right" else -1e-9), side))
             return round(start + min(frame, len(clock) - 1) * hop + (hop if side == "left" else 0), 2)
-        line["units"] = [[unit, at(weights[i], "right") if i else start, at(weights[i + 1], "left")] for i, unit in enumerate(units)]
+        timed = []
+        for i, unit in enumerate(units):
+            if weights[i + 1] == 0:
+                u_start = u_end = at(0.0, "right")
+            elif weights[i + 1] == weights[i]:
+                u_start = u_end = at(weights[i], "left")
+            else:
+                u_start = at(weights[i], "right")
+                u_end = max(u_start, at(weights[i + 1], "left"))
+            timed.append([unit, u_start, u_end])
+        line["units"] = timed
     return lines
 
 def variants(name: str) -> list[str]:
@@ -515,13 +650,13 @@ def wanted_script(*hints: str) -> str | None:
 
 def native(candidate: dict, want: str | None = None) -> bool:
     """Lyrics in the wanted script (any CJK script when unknown), rather than romanized or another language."""
-    found = script(candidate.get("syncedLyrics") or "")
+    found = script(record_text(candidate))
     return found == want if want else found != "latin"
 
 def rank(candidate: dict, titles: list[str], duration: float, want: str | None = None) -> tuple:
     track = candidate.get("trackName", "").casefold()
-    return (not any(t.casefold() in track for t in titles), "instrumental" in track, want is not None and not native(candidate, want),
-            abs(float(candidate["duration"]) - duration))
+    return (not any(t.casefold() in track for t in titles), "instrumental" in track, not is_synced(candidate),
+            want is not None and not native(candidate, want), abs(float(candidate["duration"]) - duration))
 
 FILLER = {"the", "and", "feat", "ft", "dj", "mc"}
 
@@ -551,10 +686,130 @@ def stranger(candidate: dict, artist: str, hints: tuple[str, ...] = ()) -> bool:
                 return False
     return comparable
 
-def fits(candidate: dict, duration: float) -> bool:
-    # Some LRCLIB records put untimed text in syncedLyrics; require real timestamps.
+def fits(candidate: dict, duration: float, *, allow_plain: bool = False) -> bool:
+    # Some LRCLIB records put untimed text in syncedLyrics; require real timestamps unless plainLyrics are allowed.
     # Music videos often run a few seconds longer than the album track; alignment re-times the lines.
-    return bool(STAMP.search(candidate.get("syncedLyrics") or "")) and abs(float(candidate.get("duration") or 0) - duration) <= 10
+    if allow_plain:
+        if not (is_synced(candidate) or is_plain_only(candidate)):
+            return False
+    elif not is_synced(candidate):
+        return False
+    if duration <= 0:
+        return True
+    return abs(float(candidate.get("duration") or 0) - duration) <= 10
+
+PROBE_TTL = 3600
+PROBE_CACHE_MAX = 512
+_probe_cache: dict[tuple[str, str, int], tuple[float, str]] = {}
+_probe_rate_limited_until = 0.0
+_probe_semaphores: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
+
+def _probe_key(artist: str, title: str, duration: float | None) -> tuple[str, str, int]:
+    return (name_key(artist), name_key(title), round(float(duration or 0)))
+
+def _probe_semaphore() -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    sem = _probe_semaphores.get(loop)
+    if sem is None:
+        sem = asyncio.Semaphore(2)
+        _probe_semaphores[loop] = sem
+    return sem
+
+def remember_probe(artist: str, title: str, duration: float | None, status: str) -> None:
+    """Cache an authoritative lyrics availability status ('synced', 'plain', 'instrumental', 'none')."""
+    if status not in ("synced", "plain", "instrumental", "none"):
+        return
+    key = _probe_key(artist, title, duration)
+    now = time.monotonic()
+    for old_key, (stamp, _) in list(_probe_cache.items()):
+        if now - stamp > PROBE_TTL:
+            _probe_cache.pop(old_key, None)
+    while len(_probe_cache) >= PROBE_CACHE_MAX and key not in _probe_cache:
+        oldest = min(_probe_cache, key=lambda k: _probe_cache[k][0])
+        _probe_cache.pop(oldest, None)
+    _probe_cache[key] = (now, status)
+
+def _note_probe_limit(response) -> None:
+    global _probe_rate_limited_until
+    try:
+        wait = max(1.0, min(60.0, math.ceil(float(response.headers.get("Retry-After")))))
+    except (TypeError, ValueError, OverflowError, AttributeError):
+        wait = 15.0
+    _probe_rate_limited_until = max(_probe_rate_limited_until, time.monotonic() + wait)
+
+def _classify_records(records: list[dict], artist: str, title: str, duration: float, hints: tuple[str, ...] = (), *, trust_artist: bool = False) -> str:
+    matching_synced = matching_plain = matching_inst = False
+    for c in records:
+        if not isinstance(c, dict):
+            continue
+        if not trust_artist and artist and stranger(c, artist, hints):
+            continue
+        if duration > 0 and abs(float(c.get("duration") or 0) - duration) > 10:
+            continue
+        if is_synced(c):
+            matching_synced = True
+            break
+        if is_plain_only(c):
+            matching_plain = True
+        elif c.get("instrumental"):
+            matching_inst = True
+    if matching_synced:
+        return "synced"
+    if matching_plain:
+        return "plain"
+    if matching_inst:
+        return "instrumental"
+    return "none"
+
+async def probe(artist: str, title: str, duration: float | None = None, hints: tuple[str, ...] = ()) -> str:
+    """Lightweight rate-limit-safe LRCLIB availability probe (at most 2 HTTP requests, cached)."""
+    import httpx
+    dur = float(duration or 0)
+    key = _probe_key(artist, title, dur)
+    now = time.monotonic()
+    cached = _probe_cache.get(key)
+    if cached and now - cached[0] <= PROBE_TTL:
+        return cached[1]
+    if now < _probe_rate_limited_until:
+        return "unknown"
+    if not title:
+        return "none"
+    sem = _probe_semaphore()
+    async with sem:
+        cached = _probe_cache.get(key)
+        if cached and time.monotonic() - cached[0] <= PROBE_TTL:
+            return cached[1]
+        if time.monotonic() < _probe_rate_limited_until:
+            return "unknown"
+        try:
+            async with lrclib() as client:
+                if dur > 0 and artist:
+                    response = await client.get("/api/get", params={"artist_name": artist, "track_name": title, "duration": round(dur)}, timeout=8.0)
+                    if response.status_code in (429, 503):
+                        _note_probe_limit(response)
+                        return "unknown"
+                    if response.status_code == 200:
+                        status = _classify_records([response.json()], artist, title, dur, hints, trust_artist=True)
+                        if status != "none":
+                            remember_probe(artist, title, dur, status)
+                            return status
+                    elif response.status_code != 404:
+                        return "unknown"
+                params = {"artist_name": artist, "track_name": title} if artist else {"track_name": title}
+                response = await client.get("/api/search", params=params, timeout=8.0)
+                if response.status_code in (429, 503):
+                    _note_probe_limit(response)
+                    return "unknown"
+                if response.status_code != 200:
+                    return "unknown"
+                records = response.json()
+                status = _classify_records(records if isinstance(records, list) else [], artist, title, dur, hints)
+                remember_probe(artist, title, dur, status)
+                return status
+        except (httpx.TransportError, ValueError):
+            return "unknown"
+        except Exception:
+            return "unknown"
 
 def lrclib():
     import httpx
@@ -562,12 +817,12 @@ def lrclib():
 
 async def search(query: str, duration: float) -> list[dict]:
     """Free-text LRCLIB search for the remote, when the automatic lookup found nothing or the wrong song.
-    Any synced record qualifies; the closest in length to the song comes first."""
+    Synced records beat unsynced plainLyrics; the closest in length to the song comes first."""
     async with lrclib() as client:
         response = await client.get("/api/search", params={"q": query})
         response.raise_for_status()
-    synced = [c for c in response.json() if STAMP.search(c.get("syncedLyrics") or "")]
-    return sorted(synced, key=lambda c: abs(float(c.get("duration") or 0) - duration))[:20]
+    usable = [c for c in response.json() if is_synced(c) or is_plain_only(c)]
+    return sorted(usable, key=lambda c: (not is_synced(c), bool(c.get("instrumental")), abs(float(c.get("duration") or 0) - duration)))[:20]
 
 async def record(record_id: int) -> dict | None:
     """One LRCLIB record by id, as listed by candidates() or search()."""
@@ -577,12 +832,11 @@ async def record(record_id: int) -> dict | None:
         response.raise_for_status()
     return response.json() if response.status_code == 200 else None
 
-async def candidates(artist: str, title: str, duration: float, hints: tuple[str, ...] = (), exhaustive: bool = False) -> list[dict]:
+async def candidates(artist: str, title: str, duration: float, hints: tuple[str, ...] = (), exhaustive: bool = False, *, include_plain: bool = False) -> list[dict]:
     """LRCLIB records that fit the song. Stops at the first good one unless exhaustive (for the remote's picker)."""
-    return (await lookup(artist, title, duration, hints, exhaustive))[0]
+    return (await lookup(artist, title, duration, hints, exhaustive, include_plain=include_plain))[0]
 
-async def lookup(artist: str, title: str, duration: float, hints: tuple[str, ...] = (), exhaustive: bool = False) -> tuple[list[dict], bool]:
-    """candidates(), and whether LRCLIB cut the search short (its 429), so what was found may lack the song's own version."""
+async def _lookup_with_meta(artist: str, title: str, duration: float, hints: tuple[str, ...] = (), exhaustive: bool = False, *, include_plain: bool = False) -> tuple[list[dict], bool, bool]:
     import httpx
     artists, titles = variants(artist), variants(title)
     want = wanted_script(artist, title, *hints)
@@ -605,7 +859,7 @@ async def lookup(artist: str, title: str, duration: float, hints: tuple[str, ...
         failure, limited = None, False
         for params in searches:
             # A song can have several LRCLIB records: romanized, or another language's version.
-            # Keep looking until one in the song's own script turns up, or LRCLIB asks us to slow down.
+            # Keep looking until a synced one in the song's own script turns up, or LRCLIB asks us to slow down.
             if limited or not exhaustive and any(map(good, found)):
                 break
             # LRCLIB intermittently returns 5xx; retry, then move on to the next variant.
@@ -628,22 +882,54 @@ async def lookup(artist: str, title: str, duration: float, hints: tuple[str, ...
         # The picker shows every version, so a cut-short list would mislead; the automatic lookup uses what it has.
         if failure and (not found or limited and exhaustive):
             raise failure
-    unique = {c.get("id") or id(c): c for c in found if fits(c, duration)}
+    synced_unique = {c.get("id") or id(c): c for c in found if fits(c, duration)}
+    if include_plain:
+        plain_unique = {c.get("id") or id(c): c for c in found if fits(c, duration, allow_plain=True) and is_plain_only(c)}
+        unique = {**plain_unique, **synced_unique} if exhaustive else (synced_unique or plain_unique)
+    else:
+        unique = synced_unique
     if not exhaustive:  # the picker still offers them, last, for someone to judge
         unique = {key: c for key, c in unique.items() if not other(c)}
+    has_instrumental = False
+    if not unique:
+        for c in found:
+            if not c.get("instrumental"):
+                continue
+            if duration > 0 and abs(float(c.get("duration") or 0) - duration) > 10:
+                continue
+            if not other(c):
+                has_instrumental = True
+                break
     if not want:
         # Latin-only names (say "NewJeans - Super Shy"): the original language usually has the most records;
         # translations and other-language releases fewer. Ties favour Korean, then Chinese.
-        votes = [script(c.get("syncedLyrics") or "") for c in unique.values()]
+        votes = [script(record_text(c)) for c in unique.values()]
         votes = [v for v in votes if v != "latin"]
         want = max(("ko", "zh", "ja"), key=votes.count) if votes else None
-    return sorted(unique.values(), key=lambda c: (other(c), *rank(c, titles, duration, want))), limited
+    return sorted(unique.values(), key=lambda c: (other(c), *rank(c, titles, duration, want))), limited, has_instrumental
+
+async def lookup(artist: str, title: str, duration: float, hints: tuple[str, ...] = (), exhaustive: bool = False, *, include_plain: bool = False) -> tuple[list[dict], bool]:
+    """candidates(), and whether LRCLIB cut the search short (its 429), so what was found may lack the song's own version."""
+    matches, limited, _ = await _lookup_with_meta(artist, title, duration, hints, exhaustive, include_plain=include_plain)
+    return matches, limited
 
 async def fetch(artist: str, title: str, duration: float, hints: tuple[str, ...] = ()) -> dict:
-    """The best record's lyrics. `partial`: LRCLIB cut the search short, so look again next time."""
-    matches, partial = await lookup(artist, title, duration, hints)
-    raw = matches[0].get("syncedLyrics", "") if matches else ""
-    return {"raw": raw, "lines": parse_lrc(raw), "partial": partial}
+    """The best record's lyrics (falling back to plainLyrics status when no synced record exists).
+    `partial`: LRCLIB cut the search short, so look again next time."""
+    matches, partial, has_instrumental = await _lookup_with_meta(artist, title, duration, hints, include_plain=True)
+    if matches and is_synced(matches[0]):
+        raw = matches[0].get("syncedLyrics", "")
+        status, plain, record_id = "synced", "", matches[0].get("id")
+    elif matches and is_plain_only(matches[0]):
+        raw = ""
+        status, plain, record_id = "plain", matches[0].get("plainLyrics", "") or "", matches[0].get("id")
+    elif has_instrumental:
+        raw, status, plain, record_id = "", "instrumental", "", None
+    else:
+        raw, status, plain, record_id = "", "none", "", None
+    if not partial:
+        remember_probe(artist, title, duration, status)
+    return {"raw": raw, "lines": parse_lrc(raw), "partial": partial, "status": status, "plain": plain, "record_id": record_id}
 
 if __name__ == "__main__":
     print(json.dumps(asyncio.run(fetch(sys.argv[1], sys.argv[2], float(sys.argv[3]))), ensure_ascii=False, indent=2))

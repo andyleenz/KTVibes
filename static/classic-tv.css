@@ -242,6 +242,9 @@
 /* With the strip faded out (mouse still), the lyrics settle a little lower into the space it leaves. */
 .tv[data-theme=classic] #performance{transition:translate .6s ease}
 .tv[data-theme=classic].still #performance{translate:0 calc(6*var(--u))}
+.tv[data-theme=classic] #no-lyrics{display:flex;flex-direction:column;align-items:center;gap:calc(2.4*var(--u));color:var(--muted)}
+.tv[data-theme=classic] #tv-generate{height:calc(6.4*var(--u));padding:0 calc(2.8*var(--u));border:0;border-radius:calc(.9*var(--u));background:linear-gradient(#ffe033,#f2b800);box-shadow:inset 0 calc(.25*var(--u)) 0 #fff7,0 calc(.45*var(--u)) 0 #07081f;color:#11133f;font:700 calc(2.2*var(--u)) 'IBM Plex Sans KR',sans-serif;cursor:pointer}
+.tv[data-theme=classic] #tv-generate:disabled{opacity:.65;cursor:wait}
 /* Portrait or very narrow windows: the unit also follows the width, and the machine strip stacks its keys under the progress bar. */
 @media (orientation:portrait){
 .tv[data-theme=classic]{--u:min(1vh,9px,1.5vw)}

@@ -622,3 +622,136 @@ class PlayNextTests(unittest.IsolatedAsyncioTestCase):
         await state.add_next('eeeeeeeeeee', 'E', 'Five')
         self.assertIs(state.current, e)
         self.assertTrue(state.playing)
+
+
+class LyricsAvailabilityApiTests(unittest.TestCase):
+    def setUp(self):
+        from fastapi.testclient import TestClient
+        import ktvibes.main as main
+        self.main = main
+        self.temp = tempfile.TemporaryDirectory()
+        self.cache = patch.object(main, 'CACHE', Path(self.temp.name))
+        self.cache.start()
+        self.client = TestClient(main.app)
+        main.state.current = None
+        main.state.upcoming = []
+
+    def tearDown(self):
+        self.main.state.current = None
+        self.main.state.upcoming = []
+        self.cache.stop()
+        self.temp.cleanup()
+
+    def test_config_exposes_capabilities_and_search_lyrics_status_caches_local(self):
+        import json
+        import time
+        from ktvibes import worker
+        cache = Path(self.temp.name)
+        synced_dir = cache / 'aaaaaaaaaaa'
+        synced_dir.mkdir()
+        (synced_dir / 'lyrics.lrc').write_text('[00:01.00]Hello', encoding='utf-8')
+        miss_dir = cache / 'bbbbbbbbbbb'
+        miss_dir.mkdir()
+        (miss_dir / 'meta.json').write_text(json.dumps({
+            'artist': 'B', 'title': 'Miss', 'duration': 200,
+            'lyrics_version': worker.LYRICS_VERSION,
+            'lyrics_checked': time.time(),
+            'lyrics_status': 'instrumental',
+        }), encoding='utf-8')
+
+        with patch.object(self.main.align, 'is_gpu', return_value=True), \
+             patch.object(self.main.align, 'can_transcribe', return_value=True), \
+             patch.object(self.main.align, 'auto_transcribe', return_value=True):
+            cfg = self.client.get('/api/config').json()
+        self.assertTrue(cfg['gpu'])
+        self.assertTrue(cfg['can_transcribe'])
+        self.assertTrue(cfg['auto_transcribe'])
+
+        probed = []
+        async def fake_probe(artist, title, duration, hints=()):
+            probed.append((artist, title, duration))
+            return 'plain'
+
+        with patch.object(self.main.lyrics, 'probe', side_effect=fake_probe):
+            res = self.client.post('/api/search/lyrics-status', json={'items': [
+                {'id': 'aaaaaaaaaaa', 'artist': 'A', 'title': 'Synced', 'duration': 180},
+                {'id': 'bbbbbbbbbbb', 'artist': 'B', 'title': 'Miss', 'duration': 200},
+                {'id': 'ccccccccccc', 'artist': 'C', 'title': 'Plain', 'duration': 210},
+            ]})
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.json()['statuses'], {'aaaaaaaaaaa': 'synced', 'bbbbbbbbbbb': 'instrumental', 'ccccccccccc': 'plain'})
+        self.assertEqual(probed, [('C', 'Plain', 210.0)])
+
+    def test_queued_lyrics_picker_plain_choose_and_transcribe_endpoints(self):
+        import json
+        from ktvibes.queue import State
+
+        queued = self.client.post('/api/queue', json={'id': 'qqqqqqqqqqq', 'artist': 'A', 'title': 'Queued', 'duration': 180, 'source_title': 'A - Queued'}).json()
+        self.assertEqual(queued['duration'], 180.0)
+        synced_rec = {'id': 5, 'trackName': 'Queued', 'artistName': 'A', 'duration': 180, 'syncedLyrics': '[00:05.00]Hello'}
+        plain_rec = {'id': 6, 'trackName': 'Queued', 'artistName': 'A', 'duration': 180, 'syncedLyrics': None, 'plainLyrics': 'Line one\nLine two', 'instrumental': False}
+        async def fake_candidates(*args, **kwargs):
+            return [synced_rec, plain_rec]
+        async def fake_record(rid):
+            return synced_rec if rid == 5 else plain_rec
+        with patch.object(self.main.lyrics, 'candidates', side_effect=fake_candidates):
+            opts = self.client.get('/api/songs/qqqqqqqqqqq/lyrics').json()
+        self.assertEqual([(o['id'], o['synced']) for o in opts], [(5, True), (6, False)])
+        with patch.object(self.main.lyrics, 'record', side_effect=fake_record):
+            chosen = self.client.post('/api/songs/qqqqqqqqqqq/lyrics', json={'id': 5})
+        self.assertEqual(chosen.status_code, 200)
+        self.assertEqual(chosen.json(), {'saved': 5, 'applied': 'queue'})
+        self.assertEqual(self.main.state.upcoming[0]['lyrics_status'], 'synced')
+
+        folder = Path(self.temp.name) / 'rrrrrrrrrrr'
+        folder.mkdir()
+        (folder / 'meta.json').write_text(json.dumps({'artist': 'A', 'title': 'Ready', 'duration': 180}), encoding='utf-8')
+        (folder / 'vocals.opus').touch()
+        item = State.entry('rrrrrrrrrrr', 'A', 'Ready')
+        item.update(status='ready', duration=180)
+        self.main.state.current = item
+
+        def fake_timed_plain(f, plain_raw, vocals, progress=None):
+            return '[00:01.00]Line one', [{'t': 1.0, 'text': 'Line one', 'units': [['Line one', 1.0, 2.0]]}]
+        with patch.object(self.main.lyrics, 'record', side_effect=fake_record), \
+             patch.object(self.main.worker, 'timed_plain_lyrics', side_effect=fake_timed_plain):
+            plain_resp = self.client.post('/api/songs/rrrrrrrrrrr/lyrics', json={'id': 6})
+        self.assertEqual(plain_resp.status_code, 200)
+        self.assertEqual(plain_resp.json(), {'saved': 6, 'applied': 'stage'})
+        self.assertEqual(item['lyrics_source'], 'plain')
+        self.assertEqual(item['lyrics'][0]['text'], 'Line one')
+
+        with patch.object(self.main.align, 'can_transcribe', return_value=False):
+            self.assertEqual(self.client.post('/api/songs/rrrrrrrrrrr/lyrics/transcribe').status_code, 400)
+
+        with patch.object(self.main.align, 'can_transcribe', return_value=True), \
+             patch.object(self.main.worker, 'transcribe_song_lyrics', side_effect=ValueError('instrumental')):
+            self.assertEqual(self.client.post('/api/songs/rrrrrrrrrrr/lyrics/transcribe').status_code, 422)
+
+        def fake_transcribe(f, progress=None):
+            (f / 'lyrics.lrc').write_text('[00:02.00]AI line', encoding='utf-8')
+            return '[00:02.00]AI line', [{'t': 2.0, 'text': 'AI line', 'units': [['AI line', 2.0, 3.0]]}]
+        with patch.object(self.main.align, 'can_transcribe', return_value=True), \
+             patch.object(self.main.worker, 'transcribe_song_lyrics', side_effect=fake_transcribe):
+            ai_resp = self.client.post('/api/songs/rrrrrrrrrrr/lyrics/transcribe')
+        self.assertEqual(ai_resp.status_code, 200)
+        self.assertEqual(ai_resp.json(), {'applied': 'stage', 'lines': 1})
+        self.assertEqual(item['lyrics_source'], 'ai')
+        self.assertEqual(item['lyrics'][0]['text'], 'AI line')
+
+        # Lyrics picker includes the active AI-generated version on default lookup, not on manual search.
+        async def empty_candidates(*args, **kwargs):
+            return []
+        async def empty_search(*args, **kwargs):
+            return []
+        with patch.object(self.main.lyrics, 'candidates', side_effect=empty_candidates):
+            ai_opts = self.client.get('/api/songs/rrrrrrrrrrr/lyrics').json()
+        self.assertEqual(len(ai_opts), 1)
+        self.assertEqual(ai_opts[0]['id'], 'ai')
+        self.assertEqual(ai_opts[0]['source'], 'ai')
+        self.assertTrue(ai_opts[0]['current'])
+        self.assertEqual(ai_opts[0]['lines'], 1)
+        self.assertEqual(ai_opts[0]['preview'], ['AI line'])
+        with patch.object(self.main.lyrics, 'search', side_effect=empty_search):
+            q_opts = self.client.get('/api/songs/rrrrrrrrrrr/lyrics', params={'q': 'Ready'}).json()
+        self.assertEqual(q_opts, [])

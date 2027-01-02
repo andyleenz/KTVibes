@@ -31,8 +31,15 @@ export function throttle(fn, ms=120){let last=0,timer;return value=>{clearTimeou
 // Preparation status, as both screens describe it.
 // The step a song is on, by status and then step (the server's names for them).
 const STEPS={queued:'Waiting',downloading:'Downloading',separating:'Separating vocals',syncing:'Finding lyrics',ready:'Ready',error:'Error preparing'};
-const SUBSTEPS={timing:'Timing lyrics'};
+const SUBSTEPS={timing:'Timing lyrics',aligning_plain:'Syncing plain lyrics',transcribing:'Transcribing vocals'};
 export function prepLabel(item){const percent=item.progress?Math.round(item.progress*100):null;return {percent,text:SUBSTEPS[item.step]||STEPS[item.status]||'Preparing'};}
+export function lyricsBadge(status){
+ if(status==='synced')return {cls:'synced',text:'Lyrics',ko:'가사'};
+ if(status==='plain')return {cls:'plain',text:'Unsynced',ko:'무싱크'};
+ if(status==='instrumental')return {cls:'none',text:'Instrumental',ko:'연주곡'};
+ if(status==='none')return {cls:'none',text:'No lyrics',ko:'가사 없음'};
+ return null;
+}
 // Sliders paint their own filled track from --v (0–1); call after setting a value in code.
 export function syncRanges(){for(const range of document.querySelectorAll('input[type=range]'))range.style.setProperty('--v',(range.value-range.min)/((range.max-range.min)||1));}
 document.addEventListener('input',e=>{if(e.target.type==='range')syncRanges();});

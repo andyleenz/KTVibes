@@ -4,10 +4,15 @@ LRCLIB gives line start times. Inside each line, torchaudio's multilingual MMS
 aligner finds where each romanized character or word is sung. Lines it cannot
 align confidently keep the vocal-energy estimate from lyrics.time_units.
 """
+import logging
+import os
 import re
 import threading
 import unicodedata
+from . import whisper_align
 from .lyrics import CJK, HANGUL, echo, japanese, line_end, romaji, romanize, split_units
+
+log = logging.getLogger(__name__)
 
 _bundle = _model = None
 _lock = threading.Lock()
@@ -41,11 +46,49 @@ def _load():
         _bundle = MMS_FA
         # Apple's GPU runs the speech model about twice as fast as the CPU, with the same timings.
         device = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
+        if device == "cuda" and whisper_align._model is not None:
+            try:
+                free_bytes, _ = torch.cuda.mem_get_info()
+                if free_bytes < 1.5 * 1024**3:
+                    log.info("Low free CUDA VRAM (%.2f GiB) with Whisper loaded; loading MMS on CPU", free_bytes / 1024**3)
+                    device = "cpu"
+            except Exception:
+                pass
         _model = MMS_FA.get_model().to(device).eval()
     return _bundle, _model
 
+def backend() -> str:
+    """Select the forced-alignment backend: 'whisper' or 'mms'."""
+    choice = os.environ.get("KTVIBES_ALIGNER", "auto").strip().lower()
+    if choice == "mms":
+        return "mms"
+    if choice == "whisper":
+        if whisper_align.is_available():
+            return "whisper"
+        log.warning("KTVIBES_ALIGNER=whisper requested but stable-ts is not installed; falling back to MMS")
+        return "mms"
+    return "whisper" if whisper_align.should_use_auto() else "mms"
+
+def is_gpu() -> bool:
+    """True when the selected compute device is a GPU accelerator rather than CPU."""
+    return whisper_align._select_device().strip().lower() != "cpu"
+
+def can_transcribe() -> bool:
+    """True when Whisper vocal transcription is available (auto on fast GPUs, opt-in button otherwise)."""
+    return whisper_align.can_transcribe()
+
+def auto_transcribe() -> bool:
+    """True when hardware is fast enough to auto-transcribe missing lyrics during preparation."""
+    return whisper_align.should_auto_transcribe()
+
 def warm():
     """Load the model ahead of the first song, so its preparation doesn't wait on it."""
+    if backend() == "whisper":
+        try:
+            whisper_align.warm()
+            return
+        except Exception:
+            log.exception("Could not preload Whisper alignment model; falling back to MMS")
     with _lock:
         _load()
 
@@ -72,6 +115,15 @@ def runs(lines: list[dict], words: dict[int, list[str]], longest: float = 30) ->
 def align(lines: list[dict], samples, rate: int, pad: float = 0.4, progress=None) -> set[int]:
     """Time units for every line the aligner is confident about. Returns aligned line indexes.
     progress(fraction) is called after each run of lines."""
+    if backend() == "whisper":
+        try:
+            return whisper_align.align(lines, samples, rate, progress=progress)
+        except Exception:
+            log.warning("Whisper alignment failed; falling back to MMS", exc_info=True)
+    return _align_mms(lines, samples, rate, pad=pad, progress=progress)
+
+def _align_mms(lines: list[dict], samples, rate: int, pad: float = 0.4, progress=None) -> set[int]:
+    """Align lines using torchaudio's multilingual MMS forced aligner."""
     import torch
     import torchaudio.functional as F
     with _lock:
@@ -142,3 +194,81 @@ def align(lines: list[dict], samples, rate: int, pad: float = 0.4, progress=None
             end = min(line_end(lines, index) + pad, after[0][1] + LEAD if after else float("inf"))
             place([index], start, end)
         return aligned
+
+def _interpolate_unaligned(lines: list[dict], aligned: set[int], duration: float, floor_t: float = 0.0) -> None:
+    whisper_align.interpolate_unaligned(lines, aligned, duration, floor_t=floor_t)
+
+def _align_mms_plain(lines: list[dict], samples, rate: int, progress=None) -> set[int]:
+    """Align untimed plainLyrics across the full song using MMS_FA in 30 s emission chunks."""
+    import torch
+    import torchaudio.functional as F
+    with _lock:
+        bundle, model = _load()
+        device = next(model.parameters()).device
+        mono = torch.as_tensor(samples, dtype=torch.float32)
+        mono = mono.mean(dim=1) if mono.ndim == 2 else mono
+        audio = F.resample(mono, rate, bundle.sample_rate)
+        sr = bundle.sample_rate
+        duration = audio.shape[0] / sr
+        tokenizer, aligner = bundle.get_tokenizer(), bundle.get_aligner()
+        is_japanese = japanese(lines)
+        units, letters = {}, {}
+        for index, line in enumerate(lines):
+            if not line.get("text"):
+                continue
+            units[index] = split_units(line["text"])
+            letters[index] = [re.sub(r"[^a-z']", "", r.lower()) for r in romaji(units[index])] if is_japanese else spoken_letters(units[index])
+        words = {index: [w for w in found if w] for index, found in letters.items() if any(found)}
+        if not words:
+            raise RuntimeError("No lyric lines found to align")
+        chunk_samples = 30 * sr
+        chunks = [audio[i:i + chunk_samples] for i in range(0, len(audio), chunk_samples)]
+        chunks = [c for c in chunks if len(c) >= sr // 2]
+        if not chunks:
+            raise RuntimeError("Audio is too short to align")
+        emits = []
+        for idx, clip in enumerate(chunks):
+            if progress:
+                progress(round(0.85 * idx / len(chunks), 3))
+            with torch.inference_mode():
+                emission, _ = model(clip[None].to(device))
+            emits.append(emission[0].cpu())
+        full_emit = torch.cat(emits, dim=0)
+        ordered = sorted(words)
+        flat_words = [w for index in ordered for w in words[index]]
+        spans = iter(aligner(full_emit, tokenizer(flat_words)))
+        seconds = duration / full_emit.shape[0]
+        aligned = set()
+        for index in ordered:
+            mine = [next(spans) for _ in words[index]]
+            total_len = sum(len(word) for word in mine)
+            if not total_len or sum(s.score for word in mine for s in word) / total_len < MIN_SCORE:
+                continue
+            timed = iter(mine)
+            result, last = [], 0.0
+            for unit, letter in zip(units[index], letters[index]):
+                if letter:
+                    word = next(timed)
+                    a, b = max(0.0, word[0].start * seconds - LEAD), max(0.0, word[-1].end * seconds - LEAD)
+                    result.append([unit, round(a, 2), round(max(a, b), 2)])
+                    last = max(a, b)
+                else:
+                    result.append([unit, round(last, 2), round(last, 2)])
+            lines[index]["units"] = result
+            lines[index]["t"] = result[0][1]
+            aligned.add(index)
+        if len(aligned) < max(1, len(words) // 4):
+            raise RuntimeError("Could not align unsynced lyrics to the vocals")
+        _interpolate_unaligned(lines, aligned, duration)
+        if progress:
+            progress(1.0)
+        return aligned
+
+def align_plain(lines: list[dict], samples, rate: int, progress=None) -> set[int]:
+    """Align untimed plainLyrics to vocals using Whisper when available, else MMS_FA."""
+    if backend() == "whisper":
+        try:
+            return whisper_align.align_plain(lines, samples, rate, progress=progress)
+        except Exception:
+            log.warning("Whisper plain-lyrics alignment failed; falling back to MMS", exc_info=True)
+    return _align_mms_plain(lines, samples, rate, progress=progress)
