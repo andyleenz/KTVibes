@@ -46,4 +46,7 @@ test('remote wires Show less queue button, hides Ready to sing during search, an
  assert.ok(css.includes('.lib-top{position:sticky;'));
  assert.ok(css.includes('.library.top-hidden .lib-top{'));
  assert.ok(css.includes('body:not([data-theme=classic]) #more{'));
+ assert.ok(css.includes('.library:not(.top-hidden) .letter{top:48px}'));
+ assert.ok(js.includes('barOffset=!sheet.classList.contains(\'top-hidden\')'));
+ assert.ok(js.includes("!$('query').value&&($('results').children.length||!$('more-head').hidden)"));
 });

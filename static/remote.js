@@ -519,8 +519,9 @@ $('library-filter').oninput=filterLibrary;
 {
  const rail=$('library-rail');let last;
  const jump=e=>{const b=document.elementFromPoint(e.clientX,e.clientY)?.closest('#library-rail button');if(!b||b===last)return;last?.classList.remove('on');last=b;b.classList.add('on');haptic(4);
+  const sheet=$('library'),barOffset=!sheet.classList.contains('top-hidden')?(sheet.querySelector('.lib-top')?.offsetHeight||0):0;
   const h=$('library-list').querySelector(`.letter[data-letter="${CSS.escape(b.dataset.letter)}"]`);// A stuck header reports where it sticks, so measure from the first row under it.
-  const row=h?.nextElementSibling;if(row)$('library').scrollTop=row.offsetTop-h.offsetHeight;};
+  const row=h?.nextElementSibling;if(row)sheet.scrollTop=Math.max(0,row.offsetTop-h.offsetHeight-barOffset);};
  rail.addEventListener('pointerdown',e=>{$('library').dataset.scrubbing='1';try{rail.setPointerCapture(e.pointerId);}catch{}jump(e);});
  rail.addEventListener('pointermove',e=>{if(e.buttons||e.pointerType!=='mouse')jump(e);});
  const done=()=>{delete $('library').dataset.scrubbing;last?.classList.remove('on');last=null;};rail.addEventListener('pointerup',done);rail.addEventListener('pointercancel',done);
@@ -777,7 +778,15 @@ function pickSuggestion(text){$('query').value=text;hideSuggestions();$('search-
 function markSuggestion(index){const items=[...$('suggestions').children];suggestIndex=(index+items.length+1)%(items.length+1)-1;items.forEach((li,i)=>li.setAttribute('aria-selected',i===suggestIndex));}
 $('query').oninput=()=>{
  clearTimeout(suggestTimer);const q=$('query').value.trim(),run=++suggestRun;$('clear').hidden=!$('query').value;
- if(!q)return hideSuggestions();
+ if(!q){
+  hideSuggestions();
+  if(!$('query').value&&($('results').children.length||!$('more-head').hidden)){
+   searchRun++;$('results').replaceChildren();$('results').dataset.state='';
+   $('more').hidden=$('results-end').hidden=$('more-head').hidden=true;
+   showLocal();
+  }
+  return;
+ }
  suggestTimer=setTimeout(async()=>{
   const list=await api(`/api/suggest?q=${encodeURIComponent(q)}`).catch(()=>[]);
   if(run!==suggestRun||document.activeElement!==$('query'))return;
